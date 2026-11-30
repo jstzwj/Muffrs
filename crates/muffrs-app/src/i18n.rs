@@ -325,6 +325,33 @@ mod tests {
 
     #[test]
     fn all_command_and_menu_labels_are_translated() {
+        use muffrs_core::commands::MenuItem;
+
+        fn check_items(items: &[MenuItem], map: &HashMap<String, String>, lang: &str) {
+            for item in items {
+                match item {
+                    MenuItem::Action(_) | MenuItem::Separator => {}
+                    MenuItem::Submenu { title, children } => {
+                        assert!(
+                            map.contains_key(*title),
+                            "{} is missing submenu title {:?}",
+                            lang,
+                            title
+                        );
+                        check_items(children, map, lang);
+                    }
+                    MenuItem::DynamicSubmenu { title, .. } => {
+                        assert!(
+                            map.contains_key(*title),
+                            "{} is missing dynamic submenu title {:?}",
+                            lang,
+                            title
+                        );
+                    }
+                }
+            }
+        }
+
         let specs = muffrs_core::commands::main_menu_spec();
         let commands = muffrs_core::commands::command_declarations();
         for lang in SUPPORTED_LANGUAGES {
@@ -347,6 +374,49 @@ mod tests {
                     lang.code,
                     spec.title
                 );
+                check_items(&spec.items, map, lang.code);
+            }
+        }
+    }
+
+    #[test]
+    fn no_hardcoded_ui_strings_in_view_code() {
+        const SOURCES: &[(&str, &str)] = &[
+            ("app.rs", include_str!("app.rs")),
+            ("editor.rs", include_str!("editor.rs")),
+            ("render.rs", include_str!("render.rs")),
+            ("sidebar.rs", include_str!("sidebar.rs")),
+        ];
+        const PATTERNS: &[&str] = &[
+            "ui.label(\"",
+            "ui.button(\"",
+            "ui.small_button(\"",
+            "ui.weak(\"",
+            "ui.strong(\"",
+            "ui.heading(\"",
+            "RichText::new(\"",
+            ".hint_text(\"",
+            ".on_hover_text(\"",
+            "Window::new(\"",
+        ];
+        for (name, source) in SOURCES {
+            for (line_no, line) in source.lines().enumerate() {
+                for pattern in PATTERNS {
+                    if let Some(start) = line.find(pattern) {
+                        let rest = &line[start + pattern.len()..];
+                        if let Some(end) = rest.find('"') {
+                            let literal = &rest[..end];
+                            if literal.chars().any(|c| c.is_ascii_alphabetic())
+                                && literal.contains(' ')
+                            {
+                                panic!(
+                                    "{name}:{} has hardcoded UI text {literal:?}; wrap it in tr()/trf()",
+                                    line_no + 1
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
     }

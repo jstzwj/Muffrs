@@ -1663,7 +1663,7 @@ impl MuffrsApp {
                         ui.selectable_value(
                             &mut self.prefs_tab,
                             PrefsTab::Editor,
-                            format!("{} & {}", tr(&lang, "Editor"), tr(&lang, "Files")),
+                            tr(&lang, "Editor & Files"),
                         );
                     });
                     ui.separator();
