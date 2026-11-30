@@ -1,8 +1,11 @@
 //! Main application window — mirrors `G:\github\Muffin\src\app\MainWindow.*`.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use egui::{Align, Frame, Key, Layout, Margin, MenuBar, Modifiers, RichText, Stroke, Ui, Window};
+use egui::{
+    Align, Color32, Frame, Key, Layout, Margin, MenuBar, Modifiers, RichText, Stroke, Ui, Window,
+};
 use muffrs_core::commands::{DynamicMenu, MenuItem, find_command, main_menu_spec};
 use muffrs_core::document::{AlertKind, FrontMatterFormat};
 use muffrs_core::edit::{
@@ -10,8 +13,10 @@ use muffrs_core::edit::{
     toggle_line_prefix, wrap_inline,
 };
 use muffrs_core::export::{export_themed_html, render_html_fragment};
+use muffrs_core::image::{ImageInsertAction, apply_image_policy};
 use muffrs_core::io::{
-    AppPreferences, ApplicationPaths, LineEnding, read_markdown_file, write_markdown_file,
+    AppPreferences, ApplicationPaths, DraftRecord, DraftStore, FileEncoding, FileStamp, LineEnding,
+    read_text_file, write_text_file,
 };
 use muffrs_core::projection::line_col_from_offset;
 use muffrs_core::theme::{ContentWidth, ThemeDefinition, ThemeManager};
@@ -19,6 +24,7 @@ use muffrs_core::theme::{ContentWidth, ThemeDefinition, ThemeManager};
 use crate::editor::{recompute_matches, show_editor_surface, show_find_bar};
 use crate::i18n::{SUPPORTED_LANGUAGES, tr};
 use crate::render::{apply_theme_to_egui, to_color32};
+use crate::session::{SessionState, SessionTab};
 use crate::sidebar::{SidebarAction, SidebarState, SidebarTab, show_sidebar};
 use crate::tab::{DocumentTab, EditorViewMode};
 
@@ -110,6 +116,14 @@ pub struct MuffrsApp {
     help_topic: Option<HelpTopic>,
     status_message: Option<String>,
     last_applied_theme_key: (String, u16),
+    drafts: DraftStore,
+    pending_recovery: Vec<DraftRecord>,
+    show_recovery: bool,
+    last_autosave: Instant,
+    last_disk_autosave: Instant,
+    last_external_check: Instant,
+    pending_close: Option<usize>,
+    pending_quit: bool,
 }
 
 impl MuffrsApp {
@@ -122,6 +136,7 @@ impl MuffrsApp {
         let theme_manager = ThemeManager::new(Some(paths.themes_dir.clone()));
         let active_theme = theme_manager.load(&prefs.theme_id);
         apply_theme_to_egui(&cc.egui_ctx, &active_theme, prefs.zoom_percent);
+        let drafts = DraftStore::new(paths.drafts_dir.clone());
 
         let mut app = Self {
             paths,
@@ -142,7 +157,20 @@ impl MuffrsApp {
             show_stats_popup: false,
             help_topic: None,
             status_message: None,
+            drafts,
+            pending_recovery: Vec::new(),
+            show_recovery: false,
+            last_autosave: Instant::now(),
+            last_disk_autosave: Instant::now(),
+            last_external_check: Instant::now(),
+            pending_close: None,
+            pending_quit: false,
         };
+
+        let has_cli_input = startup.folder.is_some() || !startup.files.is_empty();
+        if !has_cli_input && app.prefs.restore_session_on_startup {
+            app.restore_session();
+        }
 
         if let Some(folder) = startup.folder {
             app.open_folder(folder);
@@ -161,18 +189,206 @@ impl MuffrsApp {
             app.tabs.push(tab);
         }
 
+        app.pending_recovery = app.drafts.load_all();
+        let stale: Vec<String> = app
+            .pending_recovery
+            .iter()
+            .filter(|draft| {
+                if let Some(tab) = app.tabs.iter().find(|tab| tab.draft_id == draft.id)
+                    && (!tab.session.is_modified() || tab.session.source() == draft.source)
+                {
+                    return true;
+                }
+                draft.original_path.as_ref().is_some_and(|path| {
+                    app.tabs.iter().any(|tab| {
+                        tab.session.file_path() == Some(path) && !tab.session.is_modified()
+                    })
+                })
+            })
+            .map(|draft| draft.id.clone())
+            .collect();
+        for id in &stale {
+            let _ = app.drafts.remove(id);
+        }
+        app.pending_recovery
+            .retain(|draft| !stale.contains(&draft.id));
+        app.show_recovery = !app.pending_recovery.is_empty();
+
         app
+    }
+
+    /// Restores tabs, workspace, view modes, and cursor positions from the last session.
+    fn restore_session(&mut self) {
+        let Some(session) = SessionState::load(&self.paths) else {
+            return;
+        };
+        if let Some(workspace) = session.workspace.clone() {
+            self.sidebar.set_workspace(Some(workspace));
+        }
+        self.prefs.show_sidebar = session.show_sidebar;
+        self.sidebar.active_tab = match session.sidebar_tab.as_str() {
+            "Files" => SidebarTab::Files,
+            "Search" => SidebarTab::Search,
+            _ => SidebarTab::Outline,
+        };
+
+        for saved in session.tabs {
+            let mut tab = if let Some(path) = saved.path {
+                match read_text_file(&path) {
+                    Ok(loaded) => {
+                        let tab = DocumentTab::new_with_encoding(
+                            self.next_tab_id,
+                            loaded.text,
+                            Some(path),
+                            loaded.encoding,
+                        );
+                        self.next_tab_id += 1;
+                        tab
+                    }
+                    Err(_) => continue,
+                }
+            } else {
+                let mut tab = self.create_tab(saved.unsaved_source.unwrap_or_default(), None);
+                if saved.modified {
+                    tab.session.mark_modified();
+                }
+                tab
+            };
+            tab.view_mode = saved.view_mode;
+            tab.cursor_offset = saved.cursor_offset;
+            self.apply_tab_preferences(&mut tab);
+            self.tabs.push(tab);
+        }
+        if !self.tabs.is_empty() {
+            self.active_tab = session.active_index.min(self.tabs.len() - 1);
+        }
+    }
+
+    /// Captures the current window state for next-startup restoration.
+    fn capture_session(&self) -> SessionState {
+        let tabs = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let path = tab.session.file_path().cloned();
+                let unsaved_source = if path.is_none() {
+                    Some(tab.session.source().to_string())
+                } else {
+                    None
+                };
+                if path.is_none()
+                    && !tab.session.is_modified()
+                    && unsaved_source.as_deref() == Some("")
+                {
+                    return None;
+                }
+                Some(SessionTab {
+                    path,
+                    unsaved_source,
+                    view_mode: tab.view_mode,
+                    cursor_offset: tab.cursor_offset,
+                    modified: tab.session.is_modified(),
+                })
+            })
+            .collect();
+        SessionState {
+            workspace: self.sidebar.workspace_root.clone(),
+            active_index: self.active_tab,
+            sidebar_tab: format!("{:?}", self.sidebar.active_tab),
+            show_sidebar: self.prefs.show_sidebar,
+            tabs,
+        }
+    }
+
+    fn persist_session(&self) {
+        let mut session = self.capture_session();
+        session.sanitize();
+        let _ = session.save(&self.paths);
+    }
+
+    /// Writes recovery drafts for every modified tab.
+    fn save_drafts(&mut self) {
+        let drafts: Vec<DraftRecord> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.session.is_modified())
+            .map(|tab| {
+                DraftRecord::new(
+                    tab.draft_id.clone(),
+                    tab.session.file_path().cloned(),
+                    tab.session.display_name(),
+                    tab.session.source(),
+                    tab.cursor_offset,
+                )
+            })
+            .collect();
+        for draft in drafts {
+            let _ = self.drafts.save(&draft);
+        }
+    }
+
+    fn recover_draft(&mut self, idx: usize) {
+        if idx >= self.pending_recovery.len() {
+            return;
+        }
+        let draft = self.pending_recovery.remove(idx);
+        let _ = self.drafts.remove(&draft.id);
+
+        if let Some(path) = draft.original_path.as_ref()
+            && let Some(pos) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.session.file_path() == Some(path))
+        {
+            let tab = &mut self.tabs[pos];
+            tab.session.set_source(draft.source);
+            tab.session.mark_modified();
+            tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
+            tab.editing_block_index = None;
+            self.active_tab = pos;
+            self.status_message = Some(format!("Recovered {}", draft.title));
+            self.show_recovery = !self.pending_recovery.is_empty();
+            return;
+        }
+
+        let mut tab = self.create_tab(draft.source, draft.original_path);
+        tab.session.mark_modified();
+        tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.status_message = Some(format!("Recovered {}", draft.title));
+        self.show_recovery = !self.pending_recovery.is_empty();
     }
 
     fn create_tab(&mut self, source: String, path: Option<PathBuf>) -> DocumentTab {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let mut tab = DocumentTab::new(id, source, path);
+        self.apply_tab_preferences(&mut tab);
+        tab
+    }
+
+    fn create_tab_with_encoding(
+        &mut self,
+        source: String,
+        path: Option<PathBuf>,
+        encoding: FileEncoding,
+    ) -> DocumentTab {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let mut tab = DocumentTab::new_with_encoding(id, source, path, encoding);
+        self.apply_tab_preferences(&mut tab);
+        tab
+    }
+
+    fn apply_tab_preferences(&self, tab: &mut DocumentTab) {
         let mut opts = tab.session.parse_options().clone();
         opts.smart_punctuation = self.prefs.smart_punctuation;
         opts.single_newline_hard_break = self.prefs.single_newline_hard_break;
         tab.session.set_parse_options(opts);
-        tab
+        if let Some(path) = tab.session.file_path() {
+            tab.last_stamp = FileStamp::read(path);
+        }
     }
 
     fn current_tab(&self) -> &DocumentTab {
@@ -185,12 +401,14 @@ impl MuffrsApp {
     }
 
     fn open_folder(&mut self, folder: PathBuf) {
+        let folder = std::path::absolute(&folder).unwrap_or(folder);
         self.sidebar.set_workspace(Some(folder));
         self.sidebar.active_tab = SidebarTab::Files;
         self.prefs.show_sidebar = true;
     }
 
     fn open_file_path(&mut self, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
         if let Some(existing) = self
             .tabs
             .iter()
@@ -199,9 +417,10 @@ impl MuffrsApp {
             self.active_tab = existing;
             return;
         }
-        match read_markdown_file(&path) {
-            Ok(content) => {
-                let tab = self.create_tab(content, Some(path.clone()));
+        match read_text_file(&path) {
+            Ok(loaded) => {
+                let tab =
+                    self.create_tab_with_encoding(loaded.text, Some(path.clone()), loaded.encoding);
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
                 self.prefs.record_recent_file(path);
@@ -231,15 +450,25 @@ impl MuffrsApp {
 
         let line_ending = self.tabs[idx].session.line_ending();
         let trailing = self.prefs.ensure_trailing_newline;
-        match write_markdown_file(
+        let encoding = self.tabs[idx].session.encoding();
+        let old_draft_id = self.tabs[idx].draft_id.clone();
+        match write_text_file(
             &path,
             self.tabs[idx].session.source(),
             line_ending,
             trailing,
+            encoding,
         ) {
             Ok(()) => {
-                self.tabs[idx].session.set_file_path(Some(path.clone()));
-                self.tabs[idx].session.mark_saved();
+                let tab = &mut self.tabs[idx];
+                tab.session.set_file_path(Some(path.clone()));
+                tab.session.mark_saved();
+                tab.refresh_draft_id();
+                tab.last_stamp = FileStamp::read(&path);
+                tab.external_change = false;
+                tab.external_stamp = None;
+                let _ = self.drafts.remove(&old_draft_id);
+                let _ = self.drafts.remove(&tab.draft_id);
                 self.prefs.record_recent_file(path.clone());
                 let _ = self.prefs.save(&self.paths);
                 self.status_message = Some(format!("Saved {}", path.display()));
@@ -250,16 +479,195 @@ impl MuffrsApp {
         }
     }
 
-    fn close_tab(&mut self, idx: usize) {
+    fn request_close_tab(&mut self, idx: usize) {
+        if idx < self.tabs.len() && self.tabs[idx].session.is_modified() {
+            self.pending_close = Some(idx);
+        } else {
+            self.remove_tab(idx);
+        }
+    }
+
+    fn remove_tab(&mut self, idx: usize) {
         if self.tabs.len() <= 1 {
+            if let Some(old) = self.tabs.first() {
+                let _ = self.drafts.remove(&old.draft_id);
+            }
             self.tabs[0] = self.create_tab(String::new(), None);
             self.active_tab = 0;
             return;
         }
-        self.tabs.remove(idx);
+        let tab = self.tabs.remove(idx);
+        let _ = self.drafts.remove(&tab.draft_id);
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
+        } else if self.active_tab > idx {
+            self.active_tab -= 1;
         }
+    }
+
+    /// Handles images and documents dropped onto the window.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        for path in dropped {
+            if is_image_path(&path) {
+                self.insert_image_from_path(path);
+            } else if path.is_dir() {
+                self.open_folder(path);
+            } else {
+                self.open_file_path(path);
+            }
+        }
+    }
+
+    fn insert_image_from_path(&mut self, path: PathBuf) {
+        let document_path = self.current_tab().session.file_path().cloned();
+        let mut policy = self.prefs.image_policy.clone();
+        if document_path.is_none() && !matches!(policy.action, ImageInsertAction::NoAction) {
+            policy.action = ImageInsertAction::NoAction;
+        }
+        match apply_image_policy(&path, document_path.as_deref(), &policy) {
+            Ok(insertion) => {
+                let alt = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "image".to_string());
+                let snippet = format!("![{alt}]({})", insertion.markdown_path);
+                self.apply_source_transform(|source, cursor| {
+                    insert_block(source, cursor, &snippet)
+                });
+                self.status_message = Some(if let Some(target) = insertion.copied_to {
+                    format!("Inserted image from {}", target.display())
+                } else {
+                    format!("Inserted image {}", insertion.markdown_path)
+                });
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Image insertion failed: {err}"));
+            }
+        }
+    }
+
+    /// Writes recovery drafts every few seconds and performs opt-in disk autosave.
+    fn autosave_tick(&mut self, ctx: &egui::Context) {
+        if self.last_autosave.elapsed() >= Duration::from_secs(8) {
+            self.last_autosave = Instant::now();
+            self.save_drafts();
+        }
+
+        let interval = Duration::from_secs(self.prefs.autosave_interval_seconds.max(5));
+        if self.prefs.autosave_enabled && self.last_disk_autosave.elapsed() >= interval {
+            self.last_disk_autosave = Instant::now();
+            let mut saved = 0usize;
+            for idx in 0..self.tabs.len() {
+                let tab = &self.tabs[idx];
+                let Some(path) = tab.session.file_path().cloned() else {
+                    continue;
+                };
+                if !tab.session.is_modified() || tab.external_change {
+                    continue;
+                }
+                let encoding = tab.session.encoding();
+                let line_ending = tab.session.line_ending();
+                if write_text_file(
+                    &path,
+                    tab.session.source(),
+                    line_ending,
+                    self.prefs.ensure_trailing_newline,
+                    encoding,
+                )
+                .is_ok()
+                {
+                    let tab = &mut self.tabs[idx];
+                    tab.session.mark_saved();
+                    tab.last_stamp = FileStamp::read(&path);
+                    let _ = self.drafts.remove(&tab.draft_id);
+                    saved += 1;
+                }
+            }
+            if saved > 0 {
+                self.status_message = Some(format!("Autosaved {saved} file(s)"));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Detects files changed by another process and reloads clean tabs automatically.
+    fn check_external_changes(&mut self, ctx: &egui::Context) {
+        if self.last_external_check.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_external_check = Instant::now();
+
+        for idx in 0..self.tabs.len() {
+            let Some(path) = self.tabs[idx].session.file_path().cloned() else {
+                continue;
+            };
+            let Some(stamp) = FileStamp::read(&path) else {
+                continue;
+            };
+            if self.tabs[idx].last_stamp == Some(stamp) {
+                continue;
+            }
+            if self.tabs[idx].session.is_modified() {
+                if !self.tabs[idx].external_change {
+                    self.tabs[idx].external_change = true;
+                    self.tabs[idx].external_stamp = Some(stamp);
+                    self.status_message = Some(format!(
+                        "{} changed on disk while you have unsaved edits",
+                        self.tabs[idx].session.display_name()
+                    ));
+                }
+            } else if let Ok(loaded) = read_text_file(&path) {
+                let tab = &mut self.tabs[idx];
+                let cursor = tab.cursor_offset.min(loaded.text.len());
+                tab.session.reload_from_disk(loaded.text, loaded.encoding);
+                tab.cursor_offset = cursor;
+                tab.last_stamp = Some(stamp);
+                tab.external_change = false;
+                tab.external_stamp = None;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn reload_tab_from_disk(&mut self, idx: usize) {
+        let Some(path) = self.tabs[idx].session.file_path().cloned() else {
+            return;
+        };
+        match read_text_file(&path) {
+            Ok(loaded) => {
+                let tab = &mut self.tabs[idx];
+                let cursor = tab.cursor_offset.min(loaded.text.len());
+                tab.session.reload_from_disk(loaded.text, loaded.encoding);
+                tab.cursor_offset = cursor;
+                tab.editing_block_index = None;
+                tab.last_stamp = FileStamp::read(&path);
+                tab.external_change = false;
+                tab.external_stamp = None;
+                let _ = self.drafts.remove(&tab.draft_id);
+                self.status_message = Some(format!("Reloaded {}", path.display()));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Reload failed: {err}"));
+            }
+        }
+    }
+
+    fn keep_local_version(&mut self, idx: usize) {
+        let tab = &mut self.tabs[idx];
+        tab.last_stamp = tab
+            .external_stamp
+            .take()
+            .or_else(|| tab.session.file_path().and_then(|p| FileStamp::read(p)));
+        tab.external_change = false;
+        self.status_message = Some("Kept local edits".to_string());
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context, id: &str) {
@@ -348,9 +756,14 @@ impl MuffrsApp {
             "file.preferences" => {
                 self.show_preferences = true;
             }
-            "file.close" => self.close_tab(self.active_tab),
+            "file.close" => self.request_close_tab(self.active_tab),
             "app.quit" => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if self.tabs.iter().any(|tab| tab.session.is_modified()) {
+                    self.pending_quit = true;
+                } else {
+                    self.persist_session();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             "edit.undo" => {
                 self.current_tab_mut().session.undo();
@@ -388,12 +801,14 @@ impl MuffrsApp {
                 let tab = self.current_tab_mut();
                 tab.find_bar.visible = true;
                 tab.find_bar.show_replace = false;
+                tab.find_bar.focus_query = true;
                 recompute_matches(tab);
             }
             "edit.replace" => {
                 let tab = self.current_tab_mut();
                 tab.find_bar.visible = true;
                 tab.find_bar.show_replace = true;
+                tab.find_bar.focus_query = true;
                 recompute_matches(tab);
             }
             "edit.find_in_folder" => {
@@ -872,7 +1287,7 @@ impl MuffrsApp {
             self.active_tab = idx;
         }
         if let Some(idx) = close_idx {
-            self.close_tab(idx);
+            self.request_close_tab(idx);
         }
         if add_new {
             let tab = self.create_tab(String::new(), None);
@@ -964,6 +1379,200 @@ impl MuffrsApp {
     }
 
     fn render_dialogs(&mut self, ctx: &egui::Context) {
+        if self.show_recovery {
+            let lang = self.prefs.ui_language.clone();
+            let mut open = self.show_recovery;
+            let mut recover_idx: Option<usize> = None;
+            let mut discard_idx: Option<usize> = None;
+            let mut recover_all = false;
+            let mut discard_all = false;
+            Window::new(tr(&lang, "Unsaved Drafts Found"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0)
+                .show(ctx, |ui| {
+                    ui.label(
+                        "Muffrs found unsaved work from a previous session. \
+                         Recover a draft to keep editing it, or discard it permanently.",
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for (idx, draft) in self.pending_recovery.iter().enumerate() {
+                                Frame::NONE
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        to_color32(self.active_theme.colors.border),
+                                    ))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.strong(&draft.title);
+                                            ui.weak(draft.original_path.as_ref().map_or_else(
+                                                || "(untitled)".to_string(),
+                                                |p| p.display().to_string(),
+                                            ));
+                                        });
+                                        ui.weak(format!(
+                                            "Saved {} · {} characters",
+                                            format_age(draft.age_seconds()),
+                                            draft.source.chars().count()
+                                        ));
+                                        let preview: String = draft
+                                            .source
+                                            .lines()
+                                            .find(|line| !line.trim().is_empty())
+                                            .unwrap_or("")
+                                            .chars()
+                                            .take(110)
+                                            .collect();
+                                        if !preview.is_empty() {
+                                            ui.label(RichText::new(preview).italics().size(12.0));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Recover").clicked() {
+                                                recover_idx = Some(idx);
+                                            }
+                                            if ui.button(tr(&lang, "Discard All")).clicked() {
+                                                discard_idx = Some(idx);
+                                            }
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Recover All").clicked() {
+                            recover_all = true;
+                        }
+                        if ui.button(tr(&lang, "Discard All")).clicked() {
+                            discard_all = true;
+                        }
+                    });
+                });
+            self.show_recovery = open;
+
+            if let Some(idx) = recover_idx {
+                self.recover_draft(idx);
+            } else if let Some(idx) = discard_idx {
+                if idx < self.pending_recovery.len() {
+                    let draft = self.pending_recovery.remove(idx);
+                    let _ = self.drafts.remove(&draft.id);
+                }
+            } else if recover_all {
+                while !self.pending_recovery.is_empty() {
+                    self.recover_draft(0);
+                }
+                self.show_recovery = false;
+            } else if discard_all {
+                let _ = self.drafts.remove_all();
+                self.pending_recovery.clear();
+                self.show_recovery = false;
+            }
+        }
+
+        if let Some(idx) = self.pending_close {
+            if idx >= self.tabs.len() {
+                self.pending_close = None;
+            } else {
+                let lang = self.prefs.ui_language.clone();
+                let tab_title = self.tabs[idx].title();
+                let mut open = true;
+                let mut save = false;
+                let mut discard = false;
+                Window::new(tr(&lang, "Unsaved Changes"))
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "“{tab_title}” has unsaved changes. Save before closing?"
+                        ));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(tr(&lang, "Save")).clicked() {
+                                save = true;
+                            }
+                            if ui.button("Discard").clicked() {
+                                discard = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                ui.close();
+                            }
+                        });
+                    });
+                if save {
+                    self.save_tab(idx, false);
+                    if !self.tabs[idx].session.is_modified() {
+                        self.pending_close = None;
+                        self.remove_tab(idx);
+                    }
+                } else if discard {
+                    self.pending_close = None;
+                    self.remove_tab(idx);
+                } else if !open {
+                    self.pending_close = None;
+                }
+            }
+        }
+
+        if self.pending_quit {
+            let lang = self.prefs.ui_language.clone();
+            let mut open = true;
+            let mut save_all = false;
+            let mut discard_quit = false;
+            Window::new(tr(&lang, "Unsaved Changes"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    let modified = self
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.session.is_modified())
+                        .count();
+                    ui.label(format!(
+                        "{modified} document(s) have unsaved changes. Save before quitting?"
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tr(&lang, "Save All")).clicked() {
+                            save_all = true;
+                        }
+                        if ui.button(tr(&lang, "Quit")).clicked() {
+                            discard_quit = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            ui.close();
+                        }
+                    });
+                });
+            if save_all {
+                for idx in 0..self.tabs.len() {
+                    if self.tabs[idx].session.is_modified() {
+                        self.save_tab(idx, false);
+                    }
+                }
+                if !self.tabs.iter().any(|tab| tab.session.is_modified()) {
+                    self.pending_quit = false;
+                    self.persist_session();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            } else if discard_quit {
+                for tab in &self.tabs {
+                    let _ = self.drafts.remove(&tab.draft_id);
+                }
+                self.pending_quit = false;
+                self.persist_session();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if !open {
+                self.pending_quit = false;
+            }
+        }
+
         if self.show_quick_open {
             let mut open = self.show_quick_open;
             let mut chosen: Option<PathBuf> = None;
@@ -1092,10 +1701,8 @@ impl MuffrsApp {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("UI Language:");
-                                let current_name = SUPPORTED_LANGUAGES
-                                    .iter()
-                                    .find(|l| l.code == self.prefs.ui_language)
-                                    .map_or("English", |l| l.native_name);
+                                let current_name =
+                                    crate::i18n::native_name(&self.prefs.ui_language);
                                 egui::ComboBox::from_id_salt("prefs_lang")
                                     .selected_text(current_name)
                                     .show_ui(ui, |ui| {
@@ -1191,6 +1798,122 @@ impl MuffrsApp {
                             {
                                 prefs_changed = true;
                             }
+                            ui.separator();
+                            if ui
+                                .checkbox(
+                                    &mut self.prefs.autosave_enabled,
+                                    "Automatically save files on a timer",
+                                )
+                                .changed()
+                            {
+                                prefs_changed = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Autosave interval:");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.prefs.autosave_interval_seconds,
+                                            5..=300,
+                                        )
+                                        .suffix(" s"),
+                                    )
+                                    .changed()
+                                {
+                                    prefs_changed = true;
+                                }
+                            });
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.label("Image insertion:");
+                                let current = match &self.prefs.image_policy.action {
+                                    ImageInsertAction::NoAction => "No automatic action",
+                                    ImageInsertAction::CopyToCurrentDir => {
+                                        "Copy to document folder"
+                                    }
+                                    ImageInsertAction::CopyToAssets => "Copy to ./assets",
+                                    ImageInsertAction::CopyToFilenameAssets => {
+                                        "Copy to ./<filename>.assets"
+                                    }
+                                    ImageInsertAction::Upload => "Upload via command",
+                                    ImageInsertAction::CopyToCustomFolder(_) => {
+                                        "Copy to custom folder"
+                                    }
+                                };
+                                egui::ComboBox::from_id_salt("prefs_image_action")
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        let actions = [
+                                            ImageInsertAction::NoAction,
+                                            ImageInsertAction::CopyToCurrentDir,
+                                            ImageInsertAction::CopyToAssets,
+                                            ImageInsertAction::CopyToFilenameAssets,
+                                            ImageInsertAction::CopyToCustomFolder(
+                                                "assets".to_string(),
+                                            ),
+                                        ];
+                                        for action in actions {
+                                            let label = match &action {
+                                                ImageInsertAction::NoAction => {
+                                                    "No automatic action"
+                                                }
+                                                ImageInsertAction::CopyToCurrentDir => {
+                                                    "Copy to document folder"
+                                                }
+                                                ImageInsertAction::CopyToAssets => {
+                                                    "Copy to ./assets"
+                                                }
+                                                ImageInsertAction::CopyToFilenameAssets => {
+                                                    "Copy to ./<filename>.assets"
+                                                }
+                                                ImageInsertAction::Upload => "Upload via command",
+                                                ImageInsertAction::CopyToCustomFolder(_) => {
+                                                    "Copy to custom folder"
+                                                }
+                                            };
+                                            if ui
+                                                .selectable_label(
+                                                    std::mem::discriminant(
+                                                        &self.prefs.image_policy.action,
+                                                    ) == std::mem::discriminant(&action),
+                                                    label,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.prefs.image_policy.action = action;
+                                                prefs_changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+                            if let ImageInsertAction::CopyToCustomFolder(folder) =
+                                &mut self.prefs.image_policy.action
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.label("Custom folder:");
+                                    if ui.text_edit_singleline(folder).changed() {
+                                        prefs_changed = true;
+                                    }
+                                });
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.prefs.image_policy.prefer_relative_path,
+                                    "Prefer relative image paths",
+                                )
+                                .changed()
+                            {
+                                prefs_changed = true;
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.prefs.image_policy.url_escape_spaces,
+                                    "Percent-encode spaces in image links",
+                                )
+                                .changed()
+                            {
+                                prefs_changed = true;
+                            }
                         }
                     }
                 });
@@ -1266,6 +1989,9 @@ impl eframe::App for MuffrsApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(win_title));
 
         self.handle_global_shortcuts(&ctx);
+        self.handle_dropped_files(&ctx);
+        self.autosave_tick(&ctx);
+        self.check_external_changes(&ctx);
 
         let chrome_bg = to_color32(self.active_theme.colors.chrome_background);
         let border_stroke = Stroke::new(1.0, to_color32(self.active_theme.colors.border));
@@ -1308,6 +2034,44 @@ impl eframe::App for MuffrsApp {
                 .show(ui, |ui| {
                     self.render_status_bar(ui);
                 });
+        }
+
+        // External-change banner (file modified by another process while dirty).
+        if self.tabs[self.active_tab.min(self.tabs.len() - 1)].external_change {
+            let lang = self.prefs.ui_language.clone();
+            let warning = Color32::from_rgb(154, 103, 0);
+            let mut do_reload = false;
+            let mut do_keep = false;
+            egui::Panel::top("muffrs_external_change")
+                .frame(
+                    Frame::NONE
+                        .fill(Color32::from_rgba_unmultiplied(154, 103, 0, 28))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .stroke(Stroke::new(1.0, warning)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr(&lang, "File Changed on Disk"))
+                                .strong()
+                                .color(warning),
+                        );
+                        ui.label("This file changed on disk while you have unsaved edits.");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Keep Local Edits").clicked() {
+                                do_keep = true;
+                            }
+                            if ui.button("Reload from Disk").clicked() {
+                                do_reload = true;
+                            }
+                        });
+                    });
+                });
+            if do_reload {
+                self.reload_tab_from_disk(self.active_tab);
+            } else if do_keep {
+                self.keep_local_version(self.active_tab);
+            }
         }
 
         // Left Sidebar (Outline / File Tree / Folder Search)
@@ -1370,5 +2134,40 @@ impl eframe::App for MuffrsApp {
             });
 
         self.render_dialogs(&ctx);
+    }
+
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.save_drafts();
+        self.persist_session();
+    }
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "bmp"
+                    | "svg"
+                    | "avif"
+                    | "ico"
+                    | "tif"
+                    | "tiff"
+            )
+        })
+}
+
+fn format_age(seconds: u64) -> String {
+    match seconds {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", seconds / 60),
+        3600..=86_399 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86_400),
     }
 }

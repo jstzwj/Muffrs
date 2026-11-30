@@ -1,21 +1,36 @@
 //! Editor surface (WYSIWYG, Source, Split) and Find/Replace bar —
 //! mirrors `G:\github\Muffin\src\editor\`.
 
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui};
+use std::path::Path;
+use std::sync::Arc;
+
+use egui::text::{CCursor, CCursorRange};
+use egui::{
+    Color32, CornerRadius, FontId, Frame, Galley, Key, Margin, Modifiers, RichText, ScrollArea,
+    Stroke, TextEdit, TextFormat, Ui,
+};
 use muffrs_core::edit::toggle_task_checkbox;
+use muffrs_core::highlight::{MarkdownStyle, highlight_markdown};
 use muffrs_core::io::AppPreferences;
 use muffrs_core::projection::{block_index_at_offset, clamp_to_char_boundary};
 use muffrs_core::theme::ThemeDefinition;
 use regex::RegexBuilder;
 
 use crate::render::{BlockRenderContext, RenderAction, render_block, to_color32};
-use crate::tab::{DocumentTab, EditorViewMode};
+use crate::tab::{DocumentTab, EditorViewMode, MatchRange};
 
 /// Renders the optional Find & Replace bar docked at the top of the editor surface.
 pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
     if !tab.find_bar.visible {
         return;
     }
+
+    let mut next = false;
+    let mut previous = false;
+    let mut close = false;
+    let mut replace_one = false;
+    let mut replace_all = false;
+    let mut query_has_focus = false;
 
     Frame::NONE
         .inner_margin(Margin::symmetric(10, 6))
@@ -27,26 +42,51 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
                         .hint_text("Search text...")
                         .desired_width(220.0),
                 );
+                query_has_focus = resp.has_focus();
+                if tab.find_bar.focus_query {
+                    resp.request_focus();
+                    tab.find_bar.focus_query = false;
+                }
                 if resp.changed() {
                     recompute_matches(tab);
                 }
                 if ui
                     .checkbox(&mut tab.find_bar.case_sensitive, "Aa")
+                    .on_hover_text("Case sensitive")
                     .changed()
                 {
                     recompute_matches(tab);
                 }
-                if ui.checkbox(&mut tab.find_bar.use_regex, ".*").changed() {
+                if ui
+                    .checkbox(&mut tab.find_bar.use_regex, ".*")
+                    .on_hover_text("Regular expression")
+                    .changed()
+                {
                     recompute_matches(tab);
                 }
                 if let Some(err) = &tab.find_bar.regex_error {
                     ui.label(RichText::new(err).color(Color32::from_rgb(207, 34, 46)));
                 } else if !tab.find_bar.query.is_empty() {
-                    ui.weak(format!("{} matches", tab.find_bar.total_matches));
+                    let position = if tab.find_bar.selected {
+                        tab.find_bar.current_match + 1
+                    } else {
+                        0
+                    };
+                    ui.weak(format!("{position} / {}", tab.find_bar.total_matches));
+                    if ui
+                        .small_button("↑")
+                        .on_hover_text("Previous match")
+                        .clicked()
+                    {
+                        previous = true;
+                    }
+                    if ui.small_button("↓").on_hover_text("Next match").clicked() {
+                        next = true;
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("✕").clicked() {
-                        tab.find_bar.visible = false;
+                    if ui.small_button("✕").on_hover_text("Close").clicked() {
+                        close = true;
                     }
                 });
             });
@@ -54,19 +94,58 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
             if tab.find_bar.show_replace && !tab.session.is_locked() {
                 ui.horizontal(|ui| {
                     ui.label("Replace:");
-                    ui.add(
+                    let resp = ui.add(
                         TextEdit::singleline(&mut tab.find_bar.replacement)
                             .hint_text("Replacement...")
                             .desired_width(220.0),
                     );
-                    if ui.button("Replace All").clicked() {
-                        replace_all_matches(tab);
-                        recompute_matches(tab);
+                    if ui.button("Replace").clicked() {
+                        replace_one = true;
                     }
+                    if ui.button("Replace All").clicked() {
+                        replace_all = true;
+                    }
+                    let _ = resp;
                 });
             }
         });
     ui.separator();
+
+    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let shift = ui.input(|i| i.modifiers.shift);
+    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+    let f3 = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3));
+    let shift_f3 = ui.input_mut(|i| i.consume_key(Modifiers::NONE | Modifiers::SHIFT, Key::F3));
+
+    if close || escape {
+        tab.find_bar.visible = false;
+        return;
+    }
+    if next || (enter && !shift && query_has_focus) || f3 {
+        jump_to_match(tab, true);
+    }
+    if previous || (enter && shift && query_has_focus) || shift_f3 {
+        jump_to_match(tab, false);
+    }
+    if replace_one {
+        replace_current_match(tab);
+        recompute_matches(tab);
+        jump_to_match(tab, true);
+    }
+    if replace_all {
+        replace_all_matches(tab);
+        recompute_matches(tab);
+    }
+}
+
+fn jump_to_match(tab: &mut DocumentTab, forward: bool) {
+    if let Some(range) = tab.find_bar.next_index(forward) {
+        tab.cursor_offset = range.start;
+        tab.editing_block_index = None;
+        if tab.view_mode == EditorViewMode::Wysiwyg {
+            tab.scroll_to_block = block_index_at_offset(tab.session.document(), range.start);
+        }
+    }
 }
 
 /// Renders the active tab's editor surface in WYSIWYG, Source, or Split mode.
@@ -114,6 +193,13 @@ fn show_source_editor(
     prefs: &AppPreferences,
 ) {
     let bg = to_color32(theme.colors.background);
+    let font_size = prefs.font_size_px * 0.94;
+    let matches = tab.find_bar.matches.clone();
+    let current_match = tab.find_bar.current_match;
+    let selected = tab.find_bar.selected;
+    let find_visible = tab.find_bar.visible;
+    let theme_for_layout = theme.clone();
+
     Frame::NONE
         .fill(bg)
         .inner_margin(Margin::symmetric(20, 14))
@@ -123,17 +209,33 @@ fn show_source_editor(
                 .show(ui, |ui| {
                     let mut buffer = tab.session.source().to_string();
                     let locked = tab.session.is_locked();
+                    let mut layouter =
+                        |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| -> Arc<Galley> {
+                            let mut job = source_layout_job(
+                                ui,
+                                text.as_str(),
+                                &theme_for_layout,
+                                font_size,
+                                &matches,
+                                current_match,
+                                selected && find_visible,
+                            );
+                            job.wrap.max_width = wrap_width;
+                            ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
+                        };
                     let output = TextEdit::multiline(&mut buffer)
                         .code_editor()
-                        .font(egui::FontId::monospace(prefs.font_size_px * 0.94))
+                        .font(FontId::monospace(font_size))
                         .frame(Frame::NONE)
                         .interactive(!locked)
                         .desired_width(f32::INFINITY)
                         .desired_rows(30)
+                        .layouter(&mut layouter)
                         .show(ui);
 
                     if !locked && output.response.changed() {
-                        tab.session.set_source(buffer);
+                        tab.session.set_source_typing(buffer);
+                        recompute_matches(tab);
                     }
                     if let Some(range) = output.cursor_range {
                         let char_idx: usize = range.primary.index.into();
@@ -145,8 +247,158 @@ fn show_source_editor(
                             .map_or(tab.session.source().len(), |(b, _)| b);
                         tab.cursor_offset = byte_off;
                     }
+                    if tab.find_bar.focus_match {
+                        if let Some(range) = tab.find_bar.current_range() {
+                            let char_idx = tab.session.source()[..range.start].chars().count();
+                            let mut state = output.state;
+                            state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(char_idx))));
+                            state.store(ui.ctx(), output.response.id);
+                            output.response.request_focus();
+                        }
+                        tab.find_bar.focus_match = false;
+                    }
                 });
         });
+}
+
+fn source_layout_job(
+    ui: &Ui,
+    text: &str,
+    theme: &ThemeDefinition,
+    font_size: f32,
+    matches: &[MatchRange],
+    current_match: usize,
+    highlight_matches: bool,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let spans = highlight_markdown(text);
+    let mut cursor = 0;
+    for span in spans {
+        if span.range.start > cursor {
+            let fmt = markdown_format(MarkdownStyle::default(), theme, font_size);
+            job.append(&text[cursor..span.range.start], 0.0, fmt);
+        }
+        let fmt = markdown_format(span.style, theme, font_size);
+        append_with_matches(
+            &mut job,
+            text,
+            span.range.start..span.range.end,
+            fmt,
+            if highlight_matches { matches } else { &[] },
+            current_match,
+            theme,
+        );
+        cursor = span.range.end;
+    }
+    if cursor < text.len() {
+        let fmt = markdown_format(MarkdownStyle::default(), theme, font_size);
+        job.append(&text[cursor..], 0.0, fmt);
+    }
+    let _ = ui;
+    job
+}
+
+fn markdown_format(style: MarkdownStyle, theme: &ThemeDefinition, font_size: f32) -> TextFormat {
+    let c = &theme.colors;
+    let mut fmt = TextFormat {
+        font_id: FontId::monospace(font_size),
+        color: to_color32(c.text),
+        ..Default::default()
+    };
+
+    if let Some(level) = style.heading {
+        let scale = 1.0 + f32::from(level.saturating_sub(1)) * 0.04;
+        fmt.font_id = FontId::monospace(font_size * scale);
+        fmt.color = if c.is_dark {
+            lighten(to_color32(c.text), 22)
+        } else {
+            darken(to_color32(c.text), 20)
+        };
+    }
+    if style.bold {
+        fmt.color = if c.is_dark {
+            lighten(to_color32(c.text), 32)
+        } else {
+            darken(to_color32(c.text), 28)
+        };
+    }
+    if style.italic {
+        fmt.italics = true;
+    }
+    if style.strikethrough {
+        fmt.strikethrough = Stroke::new(1.0, to_color32(c.muted));
+    }
+    if style.highlight {
+        fmt.background = to_color32(c.highlight);
+    }
+    if style.code {
+        fmt.background = to_color32(c.code_background);
+        fmt.color = to_color32(c.text);
+    }
+    if style.fence || style.front_matter {
+        fmt.color = to_color32(c.muted);
+        fmt.background = to_color32(c.code_block_background);
+    }
+    if style.link {
+        fmt.color = to_color32(c.link);
+        fmt.underline = Stroke::new(1.0, to_color32(c.link));
+    }
+    if style.quote {
+        fmt.color = to_color32(c.muted);
+        fmt.italics = true;
+    }
+    if style.list_marker {
+        fmt.color = to_color32(c.accent);
+    }
+    if style.math {
+        fmt.color = to_color32(c.link);
+        fmt.italics = true;
+        fmt.background = to_color32(c.code_background);
+    }
+    if style.html {
+        fmt.color = to_color32(c.muted);
+    }
+    fmt
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_with_matches(
+    job: &mut egui::text::LayoutJob,
+    text: &str,
+    range: std::ops::Range<usize>,
+    fmt: TextFormat,
+    matches: &[MatchRange],
+    current_match: usize,
+    theme: &ThemeDefinition,
+) {
+    if range.start >= range.end {
+        return;
+    }
+    let mut cursor = range.start;
+    for (idx, hit) in matches.iter().enumerate() {
+        if hit.end <= range.start || hit.start >= range.end {
+            continue;
+        }
+        let start = hit.start.max(range.start);
+        let end = hit.end.min(range.end);
+        if start > cursor {
+            job.append(&text[cursor..start], 0.0, fmt.clone());
+        }
+        let mut hit_fmt = fmt.clone();
+        hit_fmt.background = if idx == current_match {
+            to_color32(theme.colors.accent)
+        } else {
+            to_color32(theme.colors.selection)
+        };
+        hit_fmt.underline = Stroke::new(1.2, to_color32(theme.colors.accent));
+        job.append(&text[start..end], 0.0, hit_fmt);
+        cursor = end;
+    }
+    if cursor < range.end {
+        job.append(&text[cursor..range.end], 0.0, fmt);
+    }
 }
 
 fn show_wysiwyg_canvas(
@@ -163,6 +415,10 @@ fn show_wysiwyg_canvas(
         .editing_block_index
         .or_else(|| block_index_at_offset(tab.session.document(), tab.cursor_offset));
     let locked = tab.session.is_locked();
+    let document_dir = tab
+        .session
+        .file_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
     let mut actions: Vec<RenderAction> = Vec::new();
     let mut pending_block_edit: Option<(usize, usize, String)> = None;
     let mut exit_block_edit = false;
@@ -197,7 +453,7 @@ fn show_wysiwyg_canvas(
                                         .desired_rows(12),
                                 );
                                 if resp.changed() {
-                                    tab.session.set_source(draft);
+                                    tab.session.set_source_typing(draft);
                                 }
                             }
                         } else {
@@ -242,7 +498,7 @@ fn show_wysiwyg_canvas(
                                                     pending_block_edit =
                                                         Some((start, end, snippet));
                                                 }
-                                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                                if ui.input(|i| i.key_pressed(Key::Escape)) {
                                                     exit_block_edit = true;
                                                 }
                                             });
@@ -257,6 +513,7 @@ fn show_wysiwyg_canvas(
                                                 base_font_size: prefs.font_size_px,
                                                 dimmed,
                                                 locked,
+                                                document_dir: document_dir.as_deref(),
                                             },
                                             &mut actions,
                                         );
@@ -296,7 +553,7 @@ fn show_wysiwyg_canvas(
         let mut updated = tab.session.source().to_string();
         if start <= end && end <= updated.len() {
             updated.replace_range(start..end, &replacement);
-            tab.session.set_source(updated);
+            tab.session.set_source_typing(updated);
             tab.cursor_offset = start + replacement.len();
         }
     }
@@ -332,6 +589,10 @@ fn show_wysiwyg_canvas(
 pub fn recompute_matches(tab: &mut DocumentTab) {
     tab.find_bar.regex_error = None;
     tab.find_bar.total_matches = 0;
+    tab.find_bar.matches.clear();
+    tab.find_bar.current_match = 0;
+    tab.find_bar.selected = false;
+    tab.find_bar.focus_match = false;
     if tab.find_bar.query.is_empty() {
         return;
     }
@@ -345,7 +606,16 @@ pub fn recompute_matches(tab: &mut DocumentTab) {
         .build()
     {
         Ok(re) => {
-            tab.find_bar.total_matches = re.find_iter(tab.session.source()).count();
+            for hit in re.find_iter(tab.session.source()) {
+                if hit.start() == hit.end() {
+                    continue;
+                }
+                tab.find_bar.matches.push(MatchRange {
+                    start: hit.start(),
+                    end: hit.end(),
+                });
+            }
+            tab.find_bar.total_matches = tab.find_bar.matches.len();
         }
         Err(err) => {
             tab.find_bar.regex_error = Some(err.to_string());
@@ -353,8 +623,29 @@ pub fn recompute_matches(tab: &mut DocumentTab) {
     }
 }
 
+fn replace_current_match(tab: &mut DocumentTab) {
+    if tab.session.is_locked() {
+        return;
+    }
+    if !tab.find_bar.selected {
+        tab.find_bar.selected = true;
+        tab.find_bar.current_match = 0;
+    }
+    let Some(hit) = tab.find_bar.current_range() else {
+        return;
+    };
+    let mut source = tab.session.source().to_string();
+    if hit.start > source.len() || hit.end > source.len() {
+        return;
+    }
+    let replacement = tab.find_bar.replacement.clone();
+    source.replace_range(hit.start..hit.end, &replacement);
+    tab.cursor_offset = hit.start + replacement.len();
+    tab.session.set_source(source);
+}
+
 fn replace_all_matches(tab: &mut DocumentTab) {
-    if tab.find_bar.query.is_empty() {
+    if tab.session.is_locked() || tab.find_bar.query.is_empty() {
         return;
     }
     let pattern = if tab.find_bar.use_regex {
@@ -371,4 +662,22 @@ fn replace_all_matches(tab: &mut DocumentTab) {
             .into_owned();
         tab.session.set_source(replaced);
     }
+}
+
+fn lighten(c: Color32, amount: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        c.r().saturating_add(amount),
+        c.g().saturating_add(amount),
+        c.b().saturating_add(amount),
+        c.a(),
+    )
+}
+
+fn darken(c: Color32, amount: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        c.r().saturating_sub(amount),
+        c.g().saturating_sub(amount),
+        c.b().saturating_sub(amount),
+        c.a(),
+    )
 }

@@ -6,6 +6,7 @@ mod app;
 mod editor;
 mod i18n;
 mod render;
+mod session;
 mod sidebar;
 mod tab;
 

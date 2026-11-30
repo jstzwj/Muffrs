@@ -1,9 +1,12 @@
 //! Theme bridge and WYSIWYG block renderer — mirrors `G:\github\Muffin\src\render\`.
 
+use std::path::{Path, PathBuf};
+
 use egui::text::LayoutJob;
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui,
 };
+use egui_extras::syntax_highlighting::{CodeTheme, highlight as highlight_code};
 use muffrs_core::blocks::extract_table_rows;
 use muffrs_core::document::{AlertKind, BlockType, InlineNode, InlineType, ListKind, MarkdownNode};
 use muffrs_core::html::leading_tag_name;
@@ -65,6 +68,7 @@ pub struct BlockRenderContext<'a> {
     pub base_font_size: f32,
     pub dimmed: bool,
     pub locked: bool,
+    pub document_dir: Option<&'a Path>,
 }
 
 /// Renders a single top-level block in the WYSIWYG canvas.
@@ -79,6 +83,7 @@ pub fn render_block(
     let base_font_size = ctx.base_font_size;
     let dimmed = ctx.dimmed;
     let locked = ctx.locked;
+    let document_dir = ctx.document_dir;
     let alpha_scale = if dimmed { 0.35 } else { 1.0 };
     let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
     let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
@@ -135,15 +140,33 @@ pub fn render_block(
                 text_color,
                 link_color,
                 actions,
+                document_dir,
             );
             ui.add_space(4.0);
         }
         BlockType::BlockQuote => {
-            render_blockquote(ui, node, theme, base_font_size, alpha_scale, actions);
+            render_blockquote(
+                ui,
+                node,
+                theme,
+                base_font_size,
+                alpha_scale,
+                actions,
+                document_dir,
+            );
             ui.add_space(4.0);
         }
         BlockType::List => {
-            render_list(ui, node, theme, base_font_size, alpha_scale, 0, actions);
+            render_list(
+                ui,
+                node,
+                theme,
+                base_font_size,
+                alpha_scale,
+                0,
+                actions,
+                document_dir,
+            );
             ui.add_space(4.0);
         }
         BlockType::CodeFence => {
@@ -220,6 +243,7 @@ fn render_blockquote(
     base_font_size: f32,
     alpha_scale: f32,
     actions: &mut Vec<RenderAction>,
+    document_dir: Option<&Path>,
 ) {
     let (accent, fill, header) = match node.alert_kind {
         AlertKind::None => (
@@ -295,6 +319,7 @@ fn render_blockquote(
                     text_color,
                     link_color,
                     actions,
+                    document_dir,
                 );
             } else {
                 ui.label(
@@ -317,6 +342,7 @@ fn render_blockquote(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_list(
     ui: &mut Ui,
     node: &MarkdownNode,
@@ -325,6 +351,7 @@ fn render_list(
     alpha_scale: f32,
     depth: usize,
     actions: &mut Vec<RenderAction>,
+    document_dir: Option<&Path>,
 ) {
     let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
     let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
@@ -363,6 +390,7 @@ fn render_list(
                         text_color,
                         link_color,
                         actions,
+                        document_dir,
                     );
                 }
                 for child in &item.children {
@@ -376,6 +404,7 @@ fn render_list(
                                 alpha_scale,
                                 depth + 1,
                                 actions,
+                                document_dir,
                             );
                         }
                         _ => {
@@ -387,6 +416,7 @@ fn render_list(
                                 text_color,
                                 link_color,
                                 actions,
+                                document_dir,
                             );
                         }
                     }
@@ -414,10 +444,11 @@ fn render_code_fence(
 
     frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        if !node.code_language.trim().is_empty() {
+        let language = node.code_language.trim();
+        if !language.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(node.code_language.trim())
+                    RichText::new(language)
                         .monospace()
                         .size((base_font_size * 0.78).max(11.0))
                         .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
@@ -425,12 +456,11 @@ fn render_code_fence(
             });
             ui.add_space(2.0);
         }
-        ui.label(
-            RichText::new(node.literal.trim_end_matches('\n'))
-                .monospace()
-                .size((base_font_size * 0.9).max(12.0))
-                .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
-        );
+        let code = node.literal.trim_end_matches('\n');
+        let code_theme = CodeTheme::from_style(ui.style());
+        let mut job = highlight_code(ui.ctx(), ui.style(), &code_theme, code, language);
+        job.wrap.max_width = ui.available_width();
+        ui.label(job);
     });
 }
 
@@ -648,6 +678,7 @@ fn render_table(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inlines_with_links(
     ui: &mut Ui,
     inlines: &[InlineNode],
@@ -656,9 +687,12 @@ fn render_inlines_with_links(
     text_color: Color32,
     link_color: Color32,
     actions: &mut Vec<RenderAction>,
+    document_dir: Option<&Path>,
 ) {
-    let has_link = inlines.iter().any(contains_link);
-    if !has_link {
+    let has_special = inlines
+        .iter()
+        .any(|inline| contains_link(inline) || contains_image(inline));
+    if !has_special {
         let job = build_inline_job(
             inlines, theme, font_size, text_color, link_color, false, false,
         );
@@ -669,20 +703,68 @@ fn render_inlines_with_links(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for inline in inlines {
-            if inline.kind == InlineType::Link {
-                let label = inline.plain_text();
-                let url = inline.url.clone().unwrap_or_default();
-                let resp = ui.add(
-                    egui::Label::new(
-                        RichText::new(if label.is_empty() { &url } else { &label })
-                            .size(font_size)
-                            .color(link_color)
-                            .underline(),
-                    )
-                    .sense(egui::Sense::click()),
-                );
-                if resp.clicked() && !url.is_empty() {
-                    actions.push(RenderAction::OpenLink(url));
+            render_inline_node(
+                ui,
+                inline,
+                theme,
+                font_size,
+                text_color,
+                link_color,
+                actions,
+                document_dir,
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_inline_node(
+    ui: &mut Ui,
+    inline: &InlineNode,
+    theme: &ThemeDefinition,
+    font_size: f32,
+    text_color: Color32,
+    link_color: Color32,
+    actions: &mut Vec<RenderAction>,
+    document_dir: Option<&Path>,
+) {
+    match inline.kind {
+        InlineType::Image => {
+            render_inline_image(ui, inline, theme, font_size, actions, document_dir);
+        }
+        InlineType::Link => {
+            let label = inline.plain_text();
+            let url = inline.url.clone().unwrap_or_default();
+            let resp = ui.add(
+                egui::Label::new(
+                    RichText::new(if label.is_empty() { &url } else { &label })
+                        .size(font_size)
+                        .color(link_color)
+                        .underline(),
+                )
+                .sense(egui::Sense::click()),
+            );
+            if resp.clicked() && !url.is_empty() {
+                actions.push(RenderAction::OpenLink(url));
+            }
+        }
+        _ => {
+            if inline
+                .children
+                .iter()
+                .any(|child| contains_link(child) || contains_image(child))
+            {
+                for child in &inline.children {
+                    render_inline_node(
+                        ui,
+                        child,
+                        theme,
+                        font_size,
+                        text_color,
+                        link_color,
+                        actions,
+                        document_dir,
+                    );
                 }
             } else {
                 let job = build_inline_job(
@@ -697,7 +779,143 @@ fn render_inlines_with_links(
                 ui.label(job);
             }
         }
-    });
+    }
+}
+
+fn render_inline_image(
+    ui: &mut Ui,
+    inline: &InlineNode,
+    theme: &ThemeDefinition,
+    font_size: f32,
+    actions: &mut Vec<RenderAction>,
+    document_dir: Option<&Path>,
+) {
+    let alt = inline.plain_text();
+    let url = inline.url.clone().unwrap_or_default();
+    let muted = to_color32(theme.colors.muted);
+    let link = to_color32(theme.colors.link);
+
+    if url.trim().is_empty() {
+        ui.label(RichText::new(&alt).italics().color(muted));
+        return;
+    }
+
+    if is_remote_image(&url) {
+        let resp = ui.add(
+            egui::Label::new(
+                RichText::new(if alt.is_empty() {
+                    format!("[Image: {url}]")
+                } else {
+                    format!("[Image: {alt}]")
+                })
+                .italics()
+                .color(link),
+            )
+            .sense(egui::Sense::click()),
+        );
+        if resp.clicked() {
+            actions.push(RenderAction::OpenLink(url));
+        }
+        return;
+    }
+
+    let Some(path) = resolve_image_path(&url, document_dir) else {
+        ui.label(
+            RichText::new(format!("[Image: {url}]"))
+                .italics()
+                .color(muted),
+        );
+        return;
+    };
+    if !path.is_file() {
+        ui.label(
+            RichText::new(format!("[Missing image: {}]", path.display()))
+                .italics()
+                .size(font_size * 0.92)
+                .color(muted),
+        )
+        .on_hover_text(path.display().to_string());
+        return;
+    }
+
+    let uri = path_to_file_uri(&path);
+    let max_width = ui.available_width().max(120.0);
+    ui.add(
+        egui::Image::new(uri)
+            .max_width(max_width)
+            .max_height(560.0)
+            .corner_radius(CornerRadius::same(4))
+            .alt_text(if alt.is_empty() {
+                path.display().to_string()
+            } else {
+                alt
+            }),
+    );
+}
+
+fn is_remote_image(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:")
+}
+
+fn resolve_image_path(url: &str, document_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(rest) = url.strip_prefix("file://") {
+        #[cfg(windows)]
+        let rest = rest.trim_start_matches('/');
+        let decoded = percent_decode(rest);
+        return Some(PathBuf::from(decoded));
+    }
+    let decoded = percent_decode(url);
+    let path = PathBuf::from(decoded);
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        document_dir.map(|dir| dir.join(path))
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = u8::from_str_radix(&input[i + 1..i + 3], 16)
+        {
+            out.push(hex);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let mut normalized = path.to_string_lossy().replace('\\', "/");
+    if !normalized.starts_with('/') {
+        normalized.insert(0, '/');
+    }
+    let encoded: String = normalized
+        .chars()
+        .flat_map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~' | '/' | ':') {
+                vec![ch]
+            } else {
+                let mut buf = [0u8; 4];
+                ch.encode_utf8(&mut buf)
+                    .bytes()
+                    .flat_map(|b| format!("%{b:02X}").chars().collect::<Vec<_>>())
+                    .collect()
+            }
+        })
+        .collect();
+    format!("file://{encoded}")
+}
+
+fn contains_image(node: &InlineNode) -> bool {
+    node.kind == InlineType::Image || node.children.iter().any(contains_image)
 }
 
 fn contains_link(node: &InlineNode) -> bool {

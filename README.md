@@ -20,6 +20,8 @@
 
 **Muffrs** is a faithful Rust + `egui` (`eframe`) port of **Muffin** (`G:\github\Muffin`, baseline `v0.7.17`). It mirrors Muffin's modular architecture, command registry, menu bar, five built-in themes (`GitHub`, `Newsprint`, `Night`, `Pixyll`, `Whitey`), custom CSS/JSON theming, WYSIWYG + synchronized Source editing, multi-tab workflow, sidebar (Outline, File Tree, Folder Search), Quick Open, Find & Replace, status bar with word statistics, and export pipeline.
 
+The current milestone also includes crash-safe recovery drafts, session restore, optional autosave, polling for external file changes, atomic writes, UTF-8/UTF-16 encoding detection, themed Markdown syntax highlighting in Source mode, syntax-highlighted code fences, local image previews with drag-and-drop insertion, and all 15 Muffin UI languages.
+
 ## Architecture
 
 The Cargo workspace splits the GUI-independent engine from the `egui` desktop shell, preserving a 1:1 mapping with Muffin's `src/` modules:
@@ -31,18 +33,20 @@ The Cargo workspace splits the GUI-independent engine from the `egui` desktop sh
 | `muffrs-core::edit` | Heading/list/quote/inline formatting, block insertion, line movement, task toggles | `src/edit/` |
 | `muffrs-core::projection` | Bidirectional byte-offset <-> `(line, column)` and block mapping | `src/projection/` |
 | `muffrs-core::blocks` | Code fence languages, table grid utilities, per-block helpers | `src/blocks/` |
+| `muffrs-core::highlight` | GUI-independent Markdown syntax highlighting runs for Source mode | `src/render/TreeSitterHighlighter.*` |
 | `muffrs-core::theme` | 5 built-in themes (`GitHub`, `Newsprint`, `Night`, `Pixyll`, `Whitey`) + CSS/JSON themes | `src/theme/` |
 | `muffrs-core::commands` | Declarative command table & `main_menu_spec()` | `src/commands/`, `src/app/CommandDeclarations.*` |
-| `muffrs-core::io` | File I/O, LF/CRLF normalization, paths, preferences persistence | `src/io/` |
+| `muffrs-core::io` | Encoding-aware file I/O, atomic writes, preferences, recovery drafts, file stamps | `src/io/`, `src/app/DraftRecovery.*` |
 | `muffrs-core::export` | Native themed/plain HTML export + format definitions (PDF/PNG/Pandoc) | `src/export/` |
 | `muffrs-core::math` | KaTeX-compatible math engine foundation & diagnostics | `src/math/` |
 | `muffrs-core::mermaid` | Native Mermaid 11.16 engine foundation (38 diagram IDs) | `src/mermaid/` |
 | `muffrs-core::html` | HTML block parsing/layout foundation | `src/html/` |
-| `muffrs-core::image` | 6-mode image insertion policy | `src/image/` |
+| `muffrs-core::image` | 6-mode image insertion policy, copy/relative-path formatting, collision-safe destinations | `src/image/` |
 | `muffrs-core::spellcheck` | Spell-check configuration & 11 dictionary language catalog | `src/spellcheck/` |
 | `muffrs-core::unicode` | Unicode grapheme & word-boundary segmentation | `src/unicode/` |
 | `muffrs-core::diagnostics` | Parse timing and performance probes | `src/diagnostics/` |
-| `muffrs-app` (`muffrs`) | `eframe`/`egui` MainWindow, menus, tabs, sidebar, WYSIWYG/Source/Split editor, dialogs, status bar | `src/app/`, `src/editor/`, `src/render/`, `src/icons/` |
+| `muffrs-app` (`muffrs`) | `eframe`/`egui` MainWindow, menus, tabs, sidebar, WYSIWYG/Source/Split editor, dialogs, status bar, session/draft persistence | `src/app/`, `src/editor/`, `src/render/`, `src/icons/` |
+| `resources/translations` | 15 UI language catalogs generated from Muffin's Qt Linguist sources | `translations/` |
 
 See [docs/PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for the detailed 1:1 parity matrix and phased roadmap.
 

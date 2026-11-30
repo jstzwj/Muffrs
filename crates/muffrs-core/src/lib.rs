@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod edit;
 pub mod export;
+pub mod highlight;
 pub mod html;
 pub mod image;
 pub mod io;

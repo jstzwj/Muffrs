@@ -2,11 +2,11 @@
 //! Mirrors `G:\github\Muffin\src\document\`.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::io::LineEnding;
+use crate::io::{FileEncoding, LineEnding};
 use crate::parser::{ParseOptions, parse_markdown};
 
 /// Stable identifier for a block node within a parsed document.
@@ -395,12 +395,14 @@ pub struct DocumentSession {
     document: MarkdownDocument,
     file_path: Option<PathBuf>,
     line_ending: LineEnding,
+    encoding: FileEncoding,
     parse_options: ParseOptions,
     last_parse_duration: Duration,
     undo_stack: Vec<String>,
     redo_stack: Vec<String>,
     locked: bool,
     revision: u64,
+    last_typing_at: Option<Instant>,
 }
 
 impl Default for DocumentSession {
@@ -415,6 +417,14 @@ impl DocumentSession {
     }
 
     pub fn from_markdown(source: String, file_path: Option<PathBuf>) -> Self {
+        Self::from_markdown_with_encoding(source, file_path, FileEncoding::Utf8)
+    }
+
+    pub fn from_markdown_with_encoding(
+        source: String,
+        file_path: Option<PathBuf>,
+        encoding: FileEncoding,
+    ) -> Self {
         let line_ending = if source.contains("\r\n") {
             LineEnding::Crlf
         } else {
@@ -432,12 +442,14 @@ impl DocumentSession {
             document,
             file_path,
             line_ending,
+            encoding,
             parse_options,
             last_parse_duration,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             locked: false,
             revision: 1,
+            last_typing_at: None,
         }
     }
 
@@ -473,12 +485,48 @@ impl DocumentSession {
         self.saved_source = self.source.clone();
     }
 
+    /// Marks an untitled/recovered session as containing unsaved changes.
+    pub fn mark_modified(&mut self) {
+        if self.source.is_empty() {
+            self.saved_source = String::new();
+        } else {
+            self.saved_source = "\u{0}unsaved".to_string();
+        }
+    }
+
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
     }
 
     pub fn set_line_ending(&mut self, line_ending: LineEnding) {
         self.line_ending = line_ending;
+    }
+
+    pub fn encoding(&self) -> FileEncoding {
+        self.encoding
+    }
+
+    pub fn set_encoding(&mut self, encoding: FileEncoding) {
+        self.encoding = encoding;
+    }
+
+    /// Replaces the session content with a newly read file, clearing history and dirty state.
+    /// Used for external-change reloads and "reopen with encoding".
+    pub fn reload_from_disk(&mut self, source: String, encoding: FileEncoding) {
+        let normalized = source.replace("\r\n", "\n");
+        self.line_ending = if source.contains("\r\n") {
+            LineEnding::Crlf
+        } else {
+            LineEnding::Lf
+        };
+        self.encoding = encoding;
+        self.source = normalized.clone();
+        self.saved_source = normalized;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_typing_at = None;
+        self.reparse();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn is_locked(&self) -> bool {
@@ -522,6 +570,35 @@ impl DocumentSession {
         self.push_undo();
         self.source = normalized;
         self.redo_stack.clear();
+        self.last_typing_at = None;
+        self.reparse();
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    /// Replace source from an interactive text edit, coalescing adjacent keystrokes into one
+    /// undo transaction (mirrors Muffin's `TextBlockCommandBuilder` grouping).
+    pub fn set_source_typing(&mut self, new_source: String) -> bool {
+        if self.locked {
+            return false;
+        }
+        let normalized = new_source.replace("\r\n", "\n");
+        if normalized == self.source {
+            return false;
+        }
+        let now = Instant::now();
+        let small_delta = normalized.len().abs_diff(self.source.len()) <= 8;
+        let coalesce = small_delta
+            && self
+                .last_typing_at
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
+            && !self.undo_stack.is_empty();
+        if !coalesce {
+            self.push_undo();
+        }
+        self.source = normalized;
+        self.redo_stack.clear();
+        self.last_typing_at = Some(now);
         self.reparse();
         self.revision = self.revision.wrapping_add(1);
         true
@@ -544,6 +621,7 @@ impl DocumentSession {
         };
         self.redo_stack
             .push(std::mem::replace(&mut self.source, previous));
+        self.last_typing_at = None;
         self.reparse();
         self.revision = self.revision.wrapping_add(1);
         true
@@ -558,6 +636,7 @@ impl DocumentSession {
         };
         self.undo_stack
             .push(std::mem::replace(&mut self.source, next));
+        self.last_typing_at = None;
         self.reparse();
         self.revision = self.revision.wrapping_add(1);
         true
@@ -588,6 +667,33 @@ mod tests {
         assert_eq!(stats.words, 8);
         assert_eq!(stats.lines, 2);
         assert_eq!(stats.reading_minutes, 1);
+    }
+
+    #[test]
+    fn typing_coalesces_into_one_undo_step() {
+        let mut session = DocumentSession::from_markdown(String::new(), None);
+        assert!(session.set_source_typing("a".to_string()));
+        assert!(session.set_source_typing("ab".to_string()));
+        assert!(session.set_source_typing("abc".to_string()));
+        assert_eq!(session.source(), "abc");
+        assert!(session.undo());
+        assert_eq!(session.source(), "");
+        assert!(session.redo());
+        assert_eq!(session.source(), "abc");
+    }
+
+    #[test]
+    fn reload_from_disk_resets_history_and_dirty_state() {
+        let mut session =
+            DocumentSession::from_markdown_with_encoding("a".to_string(), None, FileEncoding::Utf8);
+        session.set_source("changed".to_string());
+        assert!(session.is_modified());
+        session.reload_from_disk("b\r\n".to_string(), FileEncoding::Utf16Le);
+        assert_eq!(session.source(), "b\n");
+        assert_eq!(session.encoding(), FileEncoding::Utf16Le);
+        assert_eq!(session.line_ending(), LineEnding::Crlf);
+        assert!(!session.is_modified());
+        assert!(!session.can_undo());
     }
 
     #[test]
