@@ -1,0 +1,865 @@
+//! Theme bridge and WYSIWYG block renderer — mirrors `G:\github\Muffin\src\render\`.
+
+use egui::text::LayoutJob;
+use egui::{
+    Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui,
+};
+use muffrs_core::blocks::extract_table_rows;
+use muffrs_core::document::{AlertKind, BlockType, InlineNode, InlineType, ListKind, MarkdownNode};
+use muffrs_core::html::leading_tag_name;
+use muffrs_core::math::inspect_tex;
+use muffrs_core::mermaid::inspect_mermaid;
+use muffrs_core::theme::{RgbaColor, ThemeDefinition};
+
+pub fn to_color32(c: RgbaColor) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// Applies the active Muffrs theme end-to-end to `egui::Visuals` (chrome + document).
+pub fn apply_theme_to_egui(ctx: &egui::Context, theme: &ThemeDefinition, zoom_percent: u16) {
+    let c = &theme.colors;
+    let mut visuals = if c.is_dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    visuals.panel_fill = to_color32(c.chrome_background);
+    visuals.window_fill = to_color32(c.surface);
+    visuals.extreme_bg_color = to_color32(c.background);
+    visuals.faint_bg_color = to_color32(c.code_block_background);
+    visuals.override_text_color = Some(to_color32(c.chrome_text));
+    visuals.hyperlink_color = to_color32(c.link);
+    visuals.selection.bg_fill = to_color32(c.selection);
+    visuals.selection.stroke = Stroke::new(1.0, to_color32(c.accent));
+    visuals.window_stroke = Stroke::new(1.0, to_color32(c.border));
+    visuals.widgets.noninteractive.bg_fill = to_color32(c.surface);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, to_color32(c.border));
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, to_color32(c.chrome_text));
+    visuals.widgets.inactive.bg_fill = to_color32(c.surface);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, to_color32(c.chrome_text));
+    visuals.widgets.hovered.bg_fill = to_color32(c.hover);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, to_color32(c.chrome_text));
+    visuals.widgets.active.bg_fill = to_color32(c.selected);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, to_color32(c.chrome_text));
+
+    ctx.set_visuals(visuals);
+    ctx.set_zoom_factor((f32::from(zoom_percent.clamp(50, 250))) / 100.0);
+}
+
+/// Actions emitted when the user interacts with a rendered block.
+#[derive(Debug, Clone)]
+pub enum RenderAction {
+    EditBlock(usize),
+    ToggleTask {
+        range_start: usize,
+        range_end: usize,
+    },
+    OpenLink(String),
+}
+
+/// Rendering context passed for each block in the WYSIWYG canvas.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockRenderContext<'a> {
+    pub theme: &'a ThemeDefinition,
+    pub base_font_size: f32,
+    pub dimmed: bool,
+    pub locked: bool,
+}
+
+/// Renders a single top-level block in the WYSIWYG canvas.
+pub fn render_block(
+    ui: &mut Ui,
+    block_idx: usize,
+    node: &MarkdownNode,
+    ctx: BlockRenderContext<'_>,
+    actions: &mut Vec<RenderAction>,
+) {
+    let theme = ctx.theme;
+    let base_font_size = ctx.base_font_size;
+    let dimmed = ctx.dimmed;
+    let locked = ctx.locked;
+    let alpha_scale = if dimmed { 0.35 } else { 1.0 };
+    let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
+    let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
+    let link_color = fade_color(to_color32(theme.colors.link), alpha_scale);
+
+    let response = ui.scope(|ui| match node.kind {
+        BlockType::Heading => {
+            let lvl = usize::from(node.heading_level.clamp(1, 6));
+            let scale = theme.typography.heading_scales[lvl - 1];
+            let size = base_font_size * scale;
+            ui.add_space(if lvl <= 2 { 10.0 } else { 6.0 });
+            ui.horizontal_wrapped(|ui| {
+                // Muffin paints subtle H3-H6 level badges alongside headings for hierarchy clarity.
+                if lvl >= 3 {
+                    ui.label(
+                        RichText::new(format!("H{lvl}"))
+                            .size((base_font_size * 0.68).max(10.0))
+                            .monospace()
+                            .color(muted_color),
+                    );
+                }
+                let job = build_inline_job(
+                    &node.inlines,
+                    theme,
+                    size,
+                    text_color,
+                    link_color,
+                    true,
+                    false,
+                );
+                ui.label(job);
+            });
+            if lvl <= 2 {
+                let rect = ui.available_rect_before_wrap();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(rect.left(), rect.top() + 2.0),
+                        egui::pos2(rect.right(), rect.top() + 2.0),
+                    ],
+                    Stroke::new(
+                        1.0,
+                        fade_color(to_color32(theme.colors.border), alpha_scale),
+                    ),
+                );
+                ui.add_space(4.0);
+            }
+        }
+        BlockType::Paragraph => {
+            render_inlines_with_links(
+                ui,
+                &node.inlines,
+                theme,
+                base_font_size,
+                text_color,
+                link_color,
+                actions,
+            );
+            ui.add_space(4.0);
+        }
+        BlockType::BlockQuote => {
+            render_blockquote(ui, node, theme, base_font_size, alpha_scale, actions);
+            ui.add_space(4.0);
+        }
+        BlockType::List => {
+            render_list(ui, node, theme, base_font_size, alpha_scale, 0, actions);
+            ui.add_space(4.0);
+        }
+        BlockType::CodeFence => {
+            if node.is_mermaid_code_fence() {
+                render_mermaid_card(ui, node, theme, base_font_size, alpha_scale);
+            } else {
+                render_code_fence(ui, node, theme, base_font_size, alpha_scale);
+            }
+            ui.add_space(4.0);
+        }
+        BlockType::MathBlock => {
+            render_math_block(ui, node, theme, base_font_size, alpha_scale);
+            ui.add_space(4.0);
+        }
+        BlockType::FrontMatter => {
+            render_front_matter(ui, node, theme, base_font_size, alpha_scale);
+            ui.add_space(4.0);
+        }
+        BlockType::HtmlBlock => {
+            render_html_block(ui, node, theme, base_font_size, alpha_scale);
+            ui.add_space(4.0);
+        }
+        BlockType::Table => {
+            render_table(ui, node, theme, base_font_size, alpha_scale);
+            ui.add_space(4.0);
+        }
+        BlockType::ThematicBreak => {
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+        }
+        BlockType::FootnoteDefinition => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("[^{}]:", node.footnote_label))
+                        .monospace()
+                        .size(base_font_size * 0.88)
+                        .color(link_color),
+                );
+                ui.label(
+                    RichText::new(node.plain_text())
+                        .size(base_font_size * 0.92)
+                        .color(muted_color),
+                );
+            });
+            ui.add_space(4.0);
+        }
+        _ => {
+            ui.label(
+                RichText::new(node.plain_text())
+                    .size(base_font_size)
+                    .color(text_color),
+            );
+        }
+    });
+
+    if !locked
+        && ui
+            .interact(
+                response.response.rect,
+                ui.scope_id().with(("block_click", block_idx)),
+                egui::Sense::click(),
+            )
+            .double_clicked()
+    {
+        actions.push(RenderAction::EditBlock(block_idx));
+    }
+}
+
+fn render_blockquote(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+    actions: &mut Vec<RenderAction>,
+) {
+    let (accent, fill, header) = match node.alert_kind {
+        AlertKind::None => (
+            to_color32(theme.colors.quote_border),
+            to_color32(theme.colors.blockquote_background),
+            None,
+        ),
+        AlertKind::Note => (
+            Color32::from_rgb(9, 105, 218),
+            Color32::from_rgba_unmultiplied(9, 105, 218, 22),
+            Some("NOTE"),
+        ),
+        AlertKind::Tip => (
+            Color32::from_rgb(26, 127, 55),
+            Color32::from_rgba_unmultiplied(26, 127, 55, 22),
+            Some("TIP"),
+        ),
+        AlertKind::Important => (
+            Color32::from_rgb(130, 80, 223),
+            Color32::from_rgba_unmultiplied(130, 80, 223, 22),
+            Some("IMPORTANT"),
+        ),
+        AlertKind::Warning => (
+            Color32::from_rgb(154, 103, 0),
+            Color32::from_rgba_unmultiplied(154, 103, 0, 24),
+            Some("WARNING"),
+        ),
+        AlertKind::Caution => (
+            Color32::from_rgb(207, 34, 46),
+            Color32::from_rgba_unmultiplied(207, 34, 46, 22),
+            Some("CAUTION"),
+        ),
+    };
+
+    let accent = fade_color(accent, alpha_scale);
+    let text_color = fade_color(
+        if node.alert_kind == AlertKind::None {
+            to_color32(theme.colors.muted)
+        } else {
+            to_color32(theme.colors.text)
+        },
+        alpha_scale,
+    );
+    let link_color = fade_color(to_color32(theme.colors.link), alpha_scale);
+
+    let frame = Frame::NONE
+        .fill(fill)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin {
+            left: 14,
+            right: 10,
+            top: 6,
+            bottom: 6,
+        });
+
+    let inner = frame.show(ui, |ui| {
+        if let Some(title) = header {
+            ui.label(
+                RichText::new(title)
+                    .strong()
+                    .size(base_font_size * 0.9)
+                    .color(accent),
+            );
+            ui.add_space(2.0);
+        }
+        for child in &node.children {
+            if !child.inlines.is_empty() {
+                render_inlines_with_links(
+                    ui,
+                    &child.inlines,
+                    theme,
+                    base_font_size,
+                    text_color,
+                    link_color,
+                    actions,
+                );
+            } else {
+                ui.label(
+                    RichText::new(child.plain_text())
+                        .size(base_font_size)
+                        .color(text_color),
+                );
+            }
+        }
+    });
+
+    let rect = inner.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(
+            rect.left_top(),
+            egui::pos2(rect.left() + 4.0, rect.bottom()),
+        ),
+        CornerRadius::same(2),
+        accent,
+    );
+}
+
+fn render_list(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+    depth: usize,
+    actions: &mut Vec<RenderAction>,
+) {
+    let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
+    let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
+    let link_color = fade_color(to_color32(theme.colors.link), alpha_scale);
+    let indent = (depth as f32) * 18.0;
+
+    for (idx, item) in node.children.iter().enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.add_space(indent + 6.0);
+            if let Some(mut checked) = item.task_checked {
+                if ui.checkbox(&mut checked, "").changed() {
+                    actions.push(RenderAction::ToggleTask {
+                        range_start: item.range.start,
+                        range_end: item.range.end,
+                    });
+                }
+            } else {
+                let bullet = match node.list_kind {
+                    ListKind::Ordered => format!("{}.", node.list_start + idx as u64),
+                    _ => "•".to_string(),
+                };
+                ui.label(
+                    RichText::new(bullet)
+                        .size(base_font_size)
+                        .color(muted_color),
+                );
+            }
+
+            ui.vertical(|ui| {
+                if !item.inlines.is_empty() {
+                    render_inlines_with_links(
+                        ui,
+                        &item.inlines,
+                        theme,
+                        base_font_size,
+                        text_color,
+                        link_color,
+                        actions,
+                    );
+                }
+                for child in &item.children {
+                    match child.kind {
+                        BlockType::List => {
+                            render_list(
+                                ui,
+                                child,
+                                theme,
+                                base_font_size,
+                                alpha_scale,
+                                depth + 1,
+                                actions,
+                            );
+                        }
+                        _ => {
+                            render_inlines_with_links(
+                                ui,
+                                &child.inlines,
+                                theme,
+                                base_font_size,
+                                text_color,
+                                link_color,
+                                actions,
+                            );
+                        }
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn render_code_fence(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let frame = Frame::NONE
+        .fill(to_color32(theme.colors.code_block_background))
+        .stroke(Stroke::new(
+            1.0,
+            fade_color(to_color32(theme.colors.code_border), alpha_scale),
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8));
+
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        if !node.code_language.trim().is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(node.code_language.trim())
+                        .monospace()
+                        .size((base_font_size * 0.78).max(11.0))
+                        .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
+                );
+            });
+            ui.add_space(2.0);
+        }
+        ui.label(
+            RichText::new(node.literal.trim_end_matches('\n'))
+                .monospace()
+                .size((base_font_size * 0.9).max(12.0))
+                .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
+        );
+    });
+}
+
+fn render_mermaid_card(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let summary = inspect_mermaid(&node.literal);
+    let accent = fade_color(to_color32(theme.colors.accent), alpha_scale);
+    let frame = Frame::NONE
+        .fill(to_color32(theme.colors.code_block_background))
+        .stroke(Stroke::new(1.0, accent))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8));
+
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let header = match &summary.diagram_type {
+                Some(kind) => format!("Mermaid · {kind}"),
+                None => "Mermaid Diagram".to_string(),
+            };
+            ui.label(
+                RichText::new(header)
+                    .strong()
+                    .size(base_font_size * 0.85)
+                    .color(accent),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "({} lines — native renderer queued)",
+                    summary.line_count
+                ))
+                .size(base_font_size * 0.78)
+                .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
+            );
+        });
+        if let Some(diag) = &summary.diagnostic {
+            ui.label(
+                RichText::new(format!(
+                    "Line {}:{}: {}",
+                    diag.line, diag.column, diag.message
+                ))
+                .size(base_font_size * 0.82)
+                .color(Color32::from_rgb(207, 34, 46)),
+            );
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(node.literal.trim_end_matches('\n'))
+                .monospace()
+                .size((base_font_size * 0.86).max(11.0))
+                .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
+        );
+    });
+}
+
+fn render_math_block(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let result = inspect_tex(&node.literal, true);
+    let frame = Frame::NONE
+        .fill(to_color32(theme.colors.code_block_background))
+        .stroke(Stroke::new(
+            1.0,
+            fade_color(to_color32(theme.colors.border), alpha_scale),
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(14, 10));
+
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(node.literal.trim())
+                    .monospace()
+                    .size(base_font_size * 1.05)
+                    .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
+            );
+            if let Some(diag) = &result.diagnostic {
+                ui.label(
+                    RichText::new(format!("TeX diagnostic: {}", diag.message))
+                        .size(base_font_size * 0.8)
+                        .color(Color32::from_rgb(207, 34, 46)),
+                );
+            }
+        });
+    });
+}
+
+fn render_front_matter(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let frame = Frame::NONE
+        .fill(to_color32(theme.colors.code_block_background))
+        .stroke(Stroke::new(
+            1.0,
+            fade_color(to_color32(theme.colors.border), alpha_scale),
+        ))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8));
+
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(format!("Front Matter ({:?})", node.front_matter_format))
+                .size(base_font_size * 0.78)
+                .strong()
+                .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
+        );
+        ui.label(
+            RichText::new(node.literal.trim_end())
+                .monospace()
+                .size(base_font_size * 0.85)
+                .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
+        );
+    });
+}
+
+fn render_html_block(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let tag = leading_tag_name(&node.literal).unwrap_or("html");
+    let frame = Frame::NONE
+        .fill(to_color32(theme.colors.code_block_background))
+        .stroke(Stroke::new(
+            1.0,
+            fade_color(to_color32(theme.colors.border), alpha_scale),
+        ))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(10, 6));
+
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(format!("HTML <{tag}>"))
+                .size(base_font_size * 0.76)
+                .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
+        );
+        ui.label(
+            RichText::new(node.literal.trim())
+                .monospace()
+                .size(base_font_size * 0.85)
+                .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
+        );
+    });
+}
+
+fn render_table(
+    ui: &mut Ui,
+    node: &MarkdownNode,
+    theme: &ThemeDefinition,
+    base_font_size: f32,
+    alpha_scale: f32,
+) {
+    let rows = extract_table_rows(node);
+    if rows.is_empty() {
+        return;
+    }
+
+    let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
+    let border_color = fade_color(to_color32(theme.colors.table_border), alpha_scale);
+    let header_bg = to_color32(theme.colors.table_header_background);
+    let alt_bg = to_color32(theme.colors.table_alternate_background);
+
+    Frame::NONE
+        .stroke(Stroke::new(1.0, border_color))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(6))
+        .show(ui, |ui| {
+            egui::Grid::new(ui.scope_id().with(("table", node.id.0)))
+                .striped(false)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    for (row_idx, (is_header, cells)) in rows.iter().enumerate() {
+                        for cell in cells {
+                            let bg = if *is_header {
+                                header_bg
+                            } else if row_idx % 2 == 0 {
+                                alt_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            Frame::NONE
+                                .fill(bg)
+                                .inner_margin(Margin::symmetric(6, 3))
+                                .show(ui, |ui| {
+                                    let mut rt = RichText::new(cell)
+                                        .size(base_font_size * 0.94)
+                                        .color(text_color);
+                                    if *is_header {
+                                        rt = rt.strong();
+                                    }
+                                    ui.label(rt);
+                                });
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+fn render_inlines_with_links(
+    ui: &mut Ui,
+    inlines: &[InlineNode],
+    theme: &ThemeDefinition,
+    font_size: f32,
+    text_color: Color32,
+    link_color: Color32,
+    actions: &mut Vec<RenderAction>,
+) {
+    let has_link = inlines.iter().any(contains_link);
+    if !has_link {
+        let job = build_inline_job(
+            inlines, theme, font_size, text_color, link_color, false, false,
+        );
+        ui.label(job);
+        return;
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for inline in inlines {
+            if inline.kind == InlineType::Link {
+                let label = inline.plain_text();
+                let url = inline.url.clone().unwrap_or_default();
+                let resp = ui.add(
+                    egui::Label::new(
+                        RichText::new(if label.is_empty() { &url } else { &label })
+                            .size(font_size)
+                            .color(link_color)
+                            .underline(),
+                    )
+                    .sense(egui::Sense::click()),
+                );
+                if resp.clicked() && !url.is_empty() {
+                    actions.push(RenderAction::OpenLink(url));
+                }
+            } else {
+                let job = build_inline_job(
+                    std::slice::from_ref(inline),
+                    theme,
+                    font_size,
+                    text_color,
+                    link_color,
+                    false,
+                    false,
+                );
+                ui.label(job);
+            }
+        }
+    });
+}
+
+fn contains_link(node: &InlineNode) -> bool {
+    node.kind == InlineType::Link || node.children.iter().any(contains_link)
+}
+
+fn build_inline_job(
+    inlines: &[InlineNode],
+    theme: &ThemeDefinition,
+    font_size: f32,
+    text_color: Color32,
+    link_color: Color32,
+    bold: bool,
+    italic: bool,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for inline in inlines {
+        append_inline(
+            &mut job, inline, theme, font_size, text_color, link_color, bold, italic, false, false,
+        );
+    }
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_inline(
+    job: &mut LayoutJob,
+    node: &InlineNode,
+    theme: &ThemeDefinition,
+    font_size: f32,
+    text_color: Color32,
+    link_color: Color32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    highlight: bool,
+) {
+    let mut fmt = TextFormat {
+        font_id: FontId::new(font_size, FontFamily::Proportional),
+        color: text_color,
+        italics: italic,
+        strikethrough: if strike {
+            Stroke::new(1.0, text_color)
+        } else {
+            Stroke::NONE
+        },
+        background: if highlight {
+            to_color32(theme.colors.highlight)
+        } else {
+            Color32::TRANSPARENT
+        },
+        ..Default::default()
+    };
+    if bold {
+        fmt.font_id = FontId::new(font_size * 1.01, FontFamily::Proportional);
+        fmt.color = emphasize_color(text_color, theme.colors.is_dark);
+    }
+
+    match node.kind {
+        InlineType::Text => job.append(&node.text, 0.0, fmt),
+        InlineType::SoftBreak => job.append(" ", 0.0, fmt),
+        InlineType::LineBreak => job.append("\n", 0.0, fmt),
+        InlineType::TaskMarker => {}
+        InlineType::Code => {
+            let mut code_fmt = fmt;
+            code_fmt.font_id = FontId::new(font_size * 0.9, FontFamily::Monospace);
+            code_fmt.background = to_color32(theme.colors.code_background);
+            job.append(&format!(" {} ", node.text), 0.0, code_fmt);
+        }
+        InlineType::InlineMath => {
+            let mut math_fmt = fmt;
+            math_fmt.font_id = FontId::new(font_size * 0.94, FontFamily::Monospace);
+            math_fmt.italics = true;
+            math_fmt.background = to_color32(theme.colors.code_background);
+            job.append(&node.text, 0.0, math_fmt);
+        }
+        InlineType::FootnoteReference => {
+            let mut fn_fmt = fmt;
+            fn_fmt.font_id = FontId::new(font_size * 0.78, FontFamily::Proportional);
+            fn_fmt.color = link_color;
+            job.append(&format!("[{}]", node.text), 0.0, fn_fmt);
+        }
+        InlineType::Image => {
+            let alt = node.plain_text();
+            let url = node.url.as_deref().unwrap_or("");
+            let mut img_fmt = fmt;
+            img_fmt.color = link_color;
+            img_fmt.italics = true;
+            job.append(&format!("[Image: {} ({})]", alt, url), 0.0, img_fmt);
+        }
+        InlineType::Strong => {
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, text_color, link_color, true, italic, strike,
+                    highlight,
+                );
+            }
+        }
+        InlineType::Emphasis => {
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, text_color, link_color, bold, true, strike, highlight,
+                );
+            }
+        }
+        InlineType::Strikethrough => {
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, text_color, link_color, bold, italic, true, highlight,
+                );
+            }
+        }
+        InlineType::Highlight => {
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, text_color, link_color, bold, italic, strike, true,
+                );
+            }
+        }
+        InlineType::Link => {
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, link_color, link_color, bold, italic, strike,
+                    highlight,
+                );
+            }
+        }
+        _ => {
+            if !node.text.is_empty() {
+                job.append(&node.text, 0.0, fmt);
+            }
+            for c in &node.children {
+                append_inline(
+                    job, c, theme, font_size, text_color, link_color, bold, italic, strike,
+                    highlight,
+                );
+            }
+        }
+    }
+}
+
+fn fade_color(c: Color32, scale: f32) -> Color32 {
+    if scale >= 0.99 {
+        return c;
+    }
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (f32::from(c.a()) * scale) as u8)
+}
+
+fn emphasize_color(c: Color32, is_dark: bool) -> Color32 {
+    if is_dark {
+        Color32::from_rgba_unmultiplied(
+            c.r().saturating_add(30),
+            c.g().saturating_add(30),
+            c.b().saturating_add(30),
+            c.a(),
+        )
+    } else {
+        Color32::from_rgba_unmultiplied(
+            c.r().saturating_sub(25),
+            c.g().saturating_sub(25),
+            c.b().saturating_sub(25),
+            c.a(),
+        )
+    }
+}

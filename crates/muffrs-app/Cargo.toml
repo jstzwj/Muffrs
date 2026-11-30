@@ -1,0 +1,29 @@
+[package]
+name = "muffrs-app"
+description = "Native egui desktop Markdown editor replicating Muffin 1:1."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "muffrs"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+muffrs-core.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+clap.workspace = true
+image.workspace = true
+open.workspace = true
+regex.workspace = true

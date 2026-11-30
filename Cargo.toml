@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/muffrs-core",
+    "crates/muffrs-app",
+]
+default-members = ["crates/muffrs-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Muffrs Contributors"]
+repository = "https://github.com/jstzwj/Muffrs"
+description = "A native, lightweight, WYSIWYG Markdown editor written in Rust with egui — 1:1 replica of Muffin."
+rust-version = "1.95"
+
+[workspace.dependencies]
+muffrs-core = { path = "crates/muffrs-core" }
+eframe = { version = "0.37", features = ["persistence"] }
+egui = "0.37"
+egui_extras = { version = "0.37", features = ["file", "image"] }
+pulldown-cmark = "0.13"
+unicode-segmentation = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+thiserror = "2"
+dirs = "7"
+rfd = "0.18"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+open = "5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
