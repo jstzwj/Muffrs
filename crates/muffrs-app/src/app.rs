@@ -13,51 +13,23 @@ use muffrs_core::edit::{
     toggle_line_prefix, wrap_inline,
 };
 use muffrs_core::export::{export_themed_html, render_html_fragment};
-use muffrs_core::image::{ImageInsertAction, apply_image_policy};
+use muffrs_core::image::{ImageInsertAction, ImageInsertError, apply_image_policy};
 use muffrs_core::io::{
-    AppPreferences, ApplicationPaths, DraftRecord, DraftStore, FileEncoding, FileStamp, LineEnding,
-    read_text_file, write_text_file,
+    AppPreferences, ApplicationPaths, DraftRecord, DraftStore, FileEncoding, FileStamp, IoError,
+    LineEnding, read_text_file, write_text_file,
 };
+use muffrs_core::parser::{ParseOptions, parse_markdown};
 use muffrs_core::projection::line_col_from_offset;
 use muffrs_core::theme::{ContentWidth, ThemeDefinition, ThemeManager};
 
 use crate::editor::{recompute_matches, show_editor_surface, show_find_bar};
 use crate::i18n::{SUPPORTED_LANGUAGES, help_document, tr, trf};
-use crate::render::{apply_theme_to_egui, to_color32};
+use crate::render::{
+    BlockRenderContext, RenderAction, apply_theme_to_egui, render_block, to_color32,
+};
 use crate::session::{SessionState, SessionTab};
 use crate::sidebar::{SidebarAction, SidebarState, SidebarTab, show_sidebar};
 use crate::tab::{DocumentTab, EditorViewMode};
-
-const QUICK_START_MD: &str = r#"# Welcome to Muffrs
-
-**Muffrs** is a native Rust + `egui` 1:1 replica of **Muffin**.
-
-> [!TIP]
-> Double-click any rendered block to edit its Markdown inline, or press `Ctrl+/` to switch to **Source Code Mode**.
-
-## Key Shortcuts
-
-- `Ctrl+N` / `Ctrl+O` / `Ctrl+S` — New, Open, Save
-- `Ctrl+P` — Quick Open files
-- `Ctrl+/` — Toggle Source Code Mode
-- `Ctrl+F` / `Ctrl+H` — Find & Replace
-- `F8` — Focus Mode · `F9` — Typewriter Mode
-- `Ctrl+Shift+L` — Toggle Sidebar
-
-## Extended Markdown
-
-- GitHub Alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`)
-- ==Highlighted text==, ~~strikethrough~~, inline math $E = mc^2$
-- Interactive task lists:
-  - [x] Initialize Muffrs workspace
-  - [ ] Explore all 5 built-in themes under **Theme** menu
-
-```rust
-fn main() {
-    println!("Hello from Muffrs!");
-}
-```
-"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpTopic {
@@ -166,7 +138,8 @@ impl MuffrsApp {
         }
 
         if app.tabs.is_empty() {
-            let tab = app.create_tab(QUICK_START_MD.to_string(), None);
+            let welcome = help_document(&app.prefs.ui_language, "quick-start").to_string();
+            let tab = app.create_tab(welcome, None);
             app.tabs.push(tab);
         }
 
@@ -417,7 +390,8 @@ impl MuffrsApp {
                 self.status_message = None;
             }
             Err(err) => {
-                self.status_message = Some(self.tf("Failed to open file: %1", &[&err]));
+                let message = localized_io_error(&self.prefs.ui_language, &err);
+                self.status_message = Some(self.tf("Failed to open file: %1", &[&message]));
             }
         }
     }
@@ -426,7 +400,11 @@ impl MuffrsApp {
         let current_path = self.tabs[idx].session.file_path().cloned();
         let target_path = if save_as || current_path.is_none() {
             rfd::FileDialog::new()
-                .add_filter("Markdown", &["md", "markdown", "txt"])
+                .set_title(self.t("Save As..."))
+                .add_filter(
+                    tr(&self.prefs.ui_language, "Markdown files"),
+                    &["md", "markdown", "txt"],
+                )
                 .set_file_name(self.tabs[idx].session.display_name())
                 .save_file()
         } else {
@@ -463,7 +441,8 @@ impl MuffrsApp {
                 self.status_message = Some(self.tf("Saved %1", &[&path.display()]));
             }
             Err(err) => {
-                self.status_message = Some(self.tf("Save failed: %1", &[&err]));
+                let message = localized_io_error(&self.prefs.ui_language, &err);
+                self.status_message = Some(self.tf("Save failed: %1", &[&message]));
             }
         }
     }
@@ -538,7 +517,8 @@ impl MuffrsApp {
                 });
             }
             Err(err) => {
-                self.status_message = Some(self.tf("Image insertion failed: %1", &[&err]));
+                let message = localized_image_error(&self.prefs.ui_language, &err);
+                self.status_message = Some(self.tf("Image insertion failed: %1", &[&message]));
             }
         }
     }
@@ -642,7 +622,8 @@ impl MuffrsApp {
                 self.status_message = Some(self.tf("Reloaded %1", &[&path.display()]));
             }
             Err(err) => {
-                self.status_message = Some(self.tf("Reload failed: %1", &[&err]));
+                let message = localized_io_error(&self.prefs.ui_language, &err);
+                self.status_message = Some(self.tf("Reload failed: %1", &[&message]));
             }
         }
     }
@@ -674,14 +655,21 @@ impl MuffrsApp {
             }
             "file.open" => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Markdown & Text", &["md", "markdown", "mdown", "txt"])
+                    .set_title(self.t("Open..."))
+                    .add_filter(
+                        tr(&self.prefs.ui_language, "Markdown and text files"),
+                        &["md", "markdown", "mdown", "txt"],
+                    )
                     .pick_file()
                 {
                     self.open_file_path(path);
                 }
             }
             "file.open_folder" => {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title(self.t("Open Folder..."))
+                    .pick_folder()
+                {
                     self.open_folder(folder);
                 }
             }
@@ -710,7 +698,8 @@ impl MuffrsApp {
             "file.export_html" | "file.export_html_plain" => {
                 let plain = id == "file.export_html_plain";
                 if let Some(dest) = rfd::FileDialog::new()
-                    .add_filter("HTML", &["html", "htm"])
+                    .set_title(format!("{} {}", self.t("Export"), self.t("HTML")))
+                    .add_filter(tr(&self.prefs.ui_language, "HTML files"), &["html", "htm"])
                     .set_file_name("export.html")
                     .save_file()
                 {
@@ -730,7 +719,9 @@ impl MuffrsApp {
                                 Some(self.tf("Exported HTML to %1", &[&dest.display()]));
                         }
                         Err(err) => {
-                            self.status_message = Some(self.tf("HTML export failed: %1", &[&err]));
+                            let message = trf(&self.prefs.ui_language, "I/O error: %1", &[&err]);
+                            self.status_message =
+                                Some(self.tf("HTML export failed: %1", &[&message]));
                         }
                     }
                 }
@@ -1918,9 +1909,31 @@ impl MuffrsApp {
                 .default_width(540.0)
                 .default_height(420.0)
                 .show(ctx, |ui| {
+                    let document = parse_markdown(body, &ParseOptions::default());
+                    let mut actions = Vec::new();
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.monospace(body);
+                        for (idx, block) in document.blocks.iter().enumerate() {
+                            render_block(
+                                ui,
+                                idx,
+                                block,
+                                BlockRenderContext {
+                                    theme: &self.active_theme,
+                                    base_font_size: self.prefs.font_size_px,
+                                    dimmed: false,
+                                    locked: true,
+                                    document_dir: None,
+                                    language: &lang,
+                                },
+                                &mut actions,
+                            );
+                        }
                     });
+                    for action in actions {
+                        if let RenderAction::OpenLink(url) = action {
+                            let _ = open::that(url);
+                        }
+                    }
                 });
             if !open {
                 self.help_topic = None;
@@ -2144,6 +2157,26 @@ fn is_image_path(path: &std::path::Path) -> bool {
                     | "tiff"
             )
         })
+}
+
+fn localized_io_error(lang: &str, error: &IoError) -> String {
+    match error {
+        IoError::Std(inner) => trf(lang, "I/O error: %1", &[inner]),
+        IoError::Json(inner) => trf(lang, "JSON serialization error: %1", &[inner]),
+    }
+}
+
+fn localized_image_error(lang: &str, error: &ImageInsertError) -> String {
+    match error {
+        ImageInsertError::Io(inner) => trf(lang, "image I/O error: %1", &[inner]),
+        ImageInsertError::UploadNotConfigured => {
+            tr(lang, "upload actions require a custom upload command")
+        }
+        ImageInsertError::DocumentNotSaved => tr(
+            lang,
+            "the document must be saved before copying images beside it",
+        ),
+    }
 }
 
 fn view_mode_label(lang: &str, mode: EditorViewMode) -> String {

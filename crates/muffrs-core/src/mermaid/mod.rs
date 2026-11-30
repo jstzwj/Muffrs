@@ -47,10 +47,17 @@ pub const SUPPORTED_DIAGRAM_IDS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MermaidDiagnosticKind {
+    UnrecognizedHeader { token: String },
+    EmptyDiagram,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MermaidDiagnostic {
     pub line: usize,
     pub column: usize,
     pub message: String,
+    pub kind: MermaidDiagnosticKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +93,9 @@ pub fn inspect_mermaid(source: &str) -> MermaidSummary {
                 line: idx + 1,
                 column: 1,
                 message: format!("Unrecognized Mermaid diagram header: '{token}'"),
+                kind: MermaidDiagnosticKind::UnrecognizedHeader {
+                    token: token.to_string(),
+                },
             }),
         };
     }
@@ -97,6 +107,7 @@ pub fn inspect_mermaid(source: &str) -> MermaidSummary {
             line: 1,
             column: 1,
             message: "Empty Mermaid diagram".to_string(),
+            kind: MermaidDiagnosticKind::EmptyDiagram,
         }),
     }
 }
@@ -110,5 +121,19 @@ mod tests {
         let summary = inspect_mermaid("%% comment\nflowchart TD\n  A --> B\n");
         assert_eq!(summary.diagram_type.as_deref(), Some("flowchart"));
         assert!(summary.diagnostic.is_none());
+    }
+
+    #[test]
+    fn reports_kinds_for_invalid_and_empty_diagrams() {
+        let invalid = inspect_mermaid("not-a-diagram\n");
+        assert!(matches!(
+            invalid.diagnostic.unwrap().kind,
+            MermaidDiagnosticKind::UnrecognizedHeader { .. }
+        ));
+        let empty = inspect_mermaid("%% only a comment\n");
+        assert!(matches!(
+            empty.diagnostic.unwrap().kind,
+            MermaidDiagnosticKind::EmptyDiagram
+        ));
     }
 }

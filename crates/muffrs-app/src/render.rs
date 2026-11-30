@@ -10,8 +10,8 @@ use egui_extras::syntax_highlighting::{CodeTheme, highlight as highlight_code};
 use muffrs_core::blocks::extract_table_rows;
 use muffrs_core::document::{AlertKind, BlockType, InlineNode, InlineType, ListKind, MarkdownNode};
 use muffrs_core::html::leading_tag_name;
-use muffrs_core::math::inspect_tex;
-use muffrs_core::mermaid::inspect_mermaid;
+use muffrs_core::math::{MathDiagnosticKind, inspect_tex};
+use muffrs_core::mermaid::{MermaidDiagnosticKind, inspect_mermaid};
 use muffrs_core::theme::{RgbaColor, ThemeDefinition};
 
 use crate::i18n::{tr, trf};
@@ -510,10 +510,19 @@ fn render_mermaid_card(
             );
         });
         if let Some(diag) = &summary.diagnostic {
+            let message = match &diag.kind {
+                MermaidDiagnosticKind::UnrecognizedHeader { token } => trf(
+                    language,
+                    "Unrecognized Mermaid diagram header: '%1'",
+                    &[token],
+                ),
+                MermaidDiagnosticKind::EmptyDiagram => tr(language, "Empty Mermaid diagram"),
+            };
             ui.label(
-                RichText::new(format!(
-                    "Line {}:{}: {}",
-                    diag.line, diag.column, diag.message
+                RichText::new(trf(
+                    language,
+                    "Line %1:%2: %3",
+                    &[&diag.line, &diag.column, &message],
                 ))
                 .size(base_font_size * 0.82)
                 .color(Color32::from_rgb(207, 34, 46)),
@@ -557,8 +566,16 @@ fn render_math_block(
                     .color(fade_color(to_color32(theme.colors.text), alpha_scale)),
             );
             if let Some(diag) = &result.diagnostic {
+                let message = match &diag.kind {
+                    MathDiagnosticKind::UnexpectedClosingBrace => {
+                        tr(language, "Unexpected closing brace '}'")
+                    }
+                    MathDiagnosticKind::UnclosedBrace { remaining } => {
+                        trf(language, "Unclosed '{' (%1 remaining)", &[remaining])
+                    }
+                };
                 ui.label(
-                    RichText::new(trf(language, "TeX diagnostic: %1", &[&diag.message]))
+                    RichText::new(trf(language, "TeX diagnostic: %1", &[&message]))
                         .size(base_font_size * 0.8)
                         .color(Color32::from_rgb(207, 34, 46)),
                 );
