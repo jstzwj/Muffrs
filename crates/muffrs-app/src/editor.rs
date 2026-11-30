@@ -16,7 +16,7 @@ use muffrs_core::projection::{block_index_at_offset, clamp_to_char_boundary};
 use muffrs_core::theme::ThemeDefinition;
 use regex::RegexBuilder;
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{label_with_colon, tr, trf};
 use crate::render::{BlockRenderContext, RenderAction, render_block, to_color32};
 use crate::tab::{DocumentTab, EditorViewMode, MatchRange};
 
@@ -37,7 +37,7 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", tr(lang, "Find")));
+                ui.label(label_with_colon(lang, "Find"));
                 let resp = ui.add(
                     TextEdit::singleline(&mut tab.find_bar.query)
                         .hint_text(tr(lang, "Search text..."))
@@ -105,7 +105,7 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
 
             if tab.find_bar.show_replace && !tab.session.is_locked() {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{}:", tr(lang, "Replace")));
+                    ui.label(label_with_colon(lang, "Replace"));
                     let resp = ui.add(
                         TextEdit::singleline(&mut tab.find_bar.replacement)
                             .hint_text(tr(lang, "Replace with…"))

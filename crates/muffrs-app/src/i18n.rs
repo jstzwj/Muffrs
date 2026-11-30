@@ -127,6 +127,20 @@ fn clean_translation(mut text: String) -> String {
     text
 }
 
+/// Returns the locale-appropriate colon separator for `Label: value` rows.
+pub fn colon(lang: &str) -> &'static str {
+    match lang {
+        "zh_CN" | "zh_TW" | "ja" => "：",
+        "fr" => " :",
+        _ => ":",
+    }
+}
+
+/// Formats a localized `Label` plus locale-appropriate colon.
+pub fn label_with_colon(lang: &str, key: &str) -> String {
+    format!("{}{}", tr(lang, key), colon(lang))
+}
+
 /// Translates a source string and substitutes Muffin-style `%1`..`%N` placeholders.
 pub fn trf(lang: &str, key: &str, args: &[&dyn std::fmt::Display]) -> String {
     let mut text = tr(lang, key);
@@ -441,6 +455,17 @@ mod tests {
         assert_eq!(clean_translation("文件(&F)".to_string()), "文件");
         assert_eq!(clean_translation("Bestand".to_string()), "Bestand");
         assert_eq!(clean_translation("A (B)".to_string()), "A (B)");
+    }
+
+    #[test]
+    fn locale_colons_are_applied() {
+        assert_eq!(colon("en"), ":");
+        assert_eq!(colon("de"), ":");
+        assert_eq!(colon("fr"), " :");
+        assert_eq!(colon("zh_CN"), "：");
+        assert_eq!(colon("ja"), "：");
+        assert!(label_with_colon("fr", "Theme").ends_with(" :"));
+        assert!(label_with_colon("zh_CN", "Theme").ends_with('：'));
     }
 
     #[test]

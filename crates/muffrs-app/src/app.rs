@@ -23,7 +23,7 @@ use muffrs_core::projection::line_col_from_offset;
 use muffrs_core::theme::{ContentWidth, ThemeDefinition, ThemeManager};
 
 use crate::editor::{recompute_matches, show_editor_surface, show_find_bar};
-use crate::i18n::{SUPPORTED_LANGUAGES, help_document, tr, trf};
+use crate::i18n::{SUPPORTED_LANGUAGES, help_document, label_with_colon, tr, trf};
 use crate::render::{
     BlockRenderContext, RenderAction, apply_theme_to_egui, render_block, to_color32,
 };
@@ -287,6 +287,11 @@ impl MuffrsApp {
         }
         let draft = self.pending_recovery.remove(idx);
         let _ = self.drafts.remove(&draft.id);
+        let display_title = if draft.original_path.is_none() {
+            self.t("Untitled")
+        } else {
+            draft.title.clone()
+        };
 
         if let Some(path) = draft.original_path.as_ref()
             && let Some(pos) = self
@@ -300,7 +305,7 @@ impl MuffrsApp {
             tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
             tab.editing_block_index = None;
             self.active_tab = pos;
-            self.status_message = Some(self.tf("Recovered %1", &[&draft.title]));
+            self.status_message = Some(self.tf("Recovered %1", &[&display_title]));
             self.show_recovery = !self.pending_recovery.is_empty();
             return;
         }
@@ -310,7 +315,7 @@ impl MuffrsApp {
         tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
-        self.status_message = Some(self.tf("Recovered %1", &[&draft.title]));
+        self.status_message = Some(self.tf("Recovered %1", &[&display_title]));
         self.show_recovery = !self.pending_recovery.is_empty();
     }
 
@@ -1388,7 +1393,11 @@ impl MuffrsApp {
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.strong(&draft.title);
+                                            ui.strong(if draft.original_path.is_none() {
+                                                tr(&lang, "Untitled")
+                                            } else {
+                                                draft.title.clone()
+                                            });
                                             ui.weak(draft.original_path.as_ref().map_or_else(
                                                 || tr(&lang, "(untitled)"),
                                                 |p| p.display().to_string(),
@@ -1622,19 +1631,19 @@ impl MuffrsApp {
                 .resizable(false)
                 .show(ctx, |ui| {
                     egui::Grid::new("stats_grid").num_columns(2).show(ui, |ui| {
-                        ui.label(format!("{}:", tr(&lang, "Words")));
+                        ui.label(label_with_colon(&lang, "Words"));
                         ui.strong(stats.words.to_string());
                         ui.end_row();
-                        ui.label(format!("{}:", tr(&lang, "Characters")));
+                        ui.label(label_with_colon(&lang, "Characters"));
                         ui.strong(stats.characters.to_string());
                         ui.end_row();
-                        ui.label(format!("{}:", tr(&lang, "Characters (no spaces)")));
+                        ui.label(label_with_colon(&lang, "Characters (no spaces)"));
                         ui.strong(stats.characters_no_spaces.to_string());
                         ui.end_row();
-                        ui.label(format!("{}:", tr(&lang, "Lines")));
+                        ui.label(label_with_colon(&lang, "Lines"));
                         ui.strong(stats.lines.to_string());
                         ui.end_row();
-                        ui.label(format!("{}:", tr(&lang, "Reading time")));
+                        ui.label(label_with_colon(&lang, "Reading time"));
                         ui.strong(trf(&lang, "~%1 min", &[&stats.reading_minutes]));
                         ui.end_row();
                     });
@@ -1671,7 +1680,7 @@ impl MuffrsApp {
                     match self.prefs_tab {
                         PrefsTab::Appearance => {
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "Theme")));
+                                ui.label(label_with_colon(&lang, "Theme"));
                                 egui::ComboBox::from_id_salt("prefs_theme")
                                     .selected_text(&self.active_theme.label)
                                     .show_ui(ui, |ui| {
@@ -1689,7 +1698,7 @@ impl MuffrsApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "Language")));
+                                ui.label(label_with_colon(&lang, "Language"));
                                 let current_name =
                                     crate::i18n::native_name(&self.prefs.ui_language);
                                 egui::ComboBox::from_id_salt("prefs_lang")
@@ -1710,7 +1719,7 @@ impl MuffrsApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "Font Size (px)")));
+                                ui.label(label_with_colon(&lang, "Font Size (px)"));
                                 if ui
                                     .add(
                                         egui::Slider::new(
@@ -1725,7 +1734,7 @@ impl MuffrsApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "Content Width")));
+                                ui.label(label_with_colon(&lang, "Content Width"));
                                 egui::ComboBox::from_id_salt("prefs_width")
                                     .selected_text(content_width_label(
                                         &lang,
@@ -1798,7 +1807,7 @@ impl MuffrsApp {
                                 prefs_changed = true;
                             }
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "Autosave interval")));
+                                ui.label(label_with_colon(&lang, "Autosave interval"));
                                 if ui
                                     .add(
                                         egui::Slider::new(
@@ -1814,7 +1823,7 @@ impl MuffrsApp {
                             });
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}:", tr(&lang, "When Inserting Images")));
+                                ui.label(label_with_colon(&lang, "When Inserting Images"));
                                 let current =
                                     image_action_label(&lang, &self.prefs.image_policy.action);
                                 egui::ComboBox::from_id_salt("prefs_image_action")
@@ -1850,7 +1859,7 @@ impl MuffrsApp {
                                 &mut self.prefs.image_policy.action
                             {
                                 ui.horizontal(|ui| {
-                                    ui.label(format!("{}:", tr(&lang, "Folder")));
+                                    ui.label(label_with_colon(&lang, "Folder"));
                                     if ui.text_edit_singleline(folder).changed() {
                                         prefs_changed = true;
                                     }
