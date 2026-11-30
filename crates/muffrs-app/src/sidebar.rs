@@ -111,7 +111,7 @@ pub fn show_sidebar(
                 .id_salt("outline_scroll")
                 .show(ui, |ui| {
                     if outline.is_empty() {
-                        ui.weak("No headings in document");
+                        ui.weak(tr(lang, "No headings in document"));
                     } else {
                         for item in outline {
                             let indent = f32::from(item.level.saturating_sub(1)) * 12.0;
@@ -152,12 +152,16 @@ pub fn show_sidebar(
                         .unwrap_or_else(|| root.display().to_string());
                     ui.strong(folder_name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("↻").on_hover_text("Refresh").clicked() {
+                        if ui
+                            .small_button("↻")
+                            .on_hover_text(tr(lang, "Refresh Files"))
+                            .clicked()
+                        {
                             state.refresh_file_cache();
                         }
                         if ui
                             .small_button("+")
-                            .on_hover_text("New Markdown File")
+                            .on_hover_text(tr(lang, "New File"))
                             .clicked()
                         {
                             action = Some(SidebarAction::CreateNewFileInFolder(root.clone()));
@@ -173,7 +177,7 @@ pub fn show_sidebar(
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
-                    ui.weak("No folder open");
+                    ui.weak(tr(lang, "No folder open"));
                     ui.add_space(8.0);
                     if ui.button(tr(lang, "Open Folder...")).clicked() {
                         action = Some(SidebarAction::OpenFolderDialog);
@@ -183,14 +187,14 @@ pub fn show_sidebar(
         }
         SidebarTab::Search => {
             if state.workspace_root.is_none() {
-                ui.weak("Open a folder to search across files.");
+                ui.weak(tr(lang, "Open a folder to search its contents."));
                 if ui.button(tr(lang, "Open Folder...")).clicked() {
                     action = Some(SidebarAction::OpenFolderDialog);
                 }
             } else {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut state.search_query)
-                        .hint_text("Search in folder...")
+                        .hint_text(tr(lang, "Search contents…"))
                         .desired_width(f32::INFINITY),
                 );
                 if resp.changed()
@@ -203,9 +207,12 @@ pub fn show_sidebar(
                     .id_salt("search_scroll")
                     .show(ui, |ui| {
                         if state.search_query.trim().is_empty() {
-                            ui.weak("Type to search workspace files.");
+                            ui.weak(tr(
+                                lang,
+                                "Search text files in this folder and its subfolders.",
+                            ));
                         } else if state.search_hits.is_empty() {
-                            ui.weak("No matches found.");
+                            ui.weak(tr(lang, "No matches found."));
                         } else {
                             for hit in &state.search_hits {
                                 let fname = hit

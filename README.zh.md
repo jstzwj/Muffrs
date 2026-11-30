@@ -20,7 +20,7 @@
 
 **Muffrs** 是 C++/Qt Markdown 编辑器 **Muffin**（参考基线 `v0.7.17`）的 Rust + `egui` (`eframe`) 一比一复刻项目。项目完整映射了 Muffin 的分层架构、命令系统与菜单布局、5 套内置主题（`GitHub`、`Newsprint`、`Night`、`Pixyll`、`Whitey`）、自定义 CSS/JSON 主题、块级 WYSIWYG 与源码同步编辑、多标签页、侧边栏（大纲 / 文件树 / 目录搜索）、快速打开（`Ctrl+P`）、查找替换、状态栏字数统计弹窗以及导出体系。
 
-当前里程碑还实现了崩溃恢复草稿、会话还原、可选自动保存、外部文件变更轮询、原子写入、UTF-8/UTF-16 编码检测、源码模式主题化 Markdown 语法高亮、代码块语法高亮、本地图片预览与拖放插入，以及 Muffin 全部 15 种界面语言的嵌入式目录（菜单、侧边栏与主要对话框已本地化）。
+当前里程碑还实现了崩溃恢复草稿、会话还原、可选自动保存、外部文件变更轮询、原子写入、UTF-8/UTF-16 编码检测、源码模式主题化 Markdown 语法高亮、代码块语法高亮、本地图片预览与拖放插入，以及完整的 15 种界面语言：菜单、侧边栏、编辑器提示、查找替换、状态栏、对话框、关于窗口，以及内置的快速开始 / Markdown 参考 / 致谢帮助文档均已本地化。
 
 ## 架构映射
 
@@ -28,7 +28,8 @@ Cargo Workspace 将与界面解耦的核心引擎和 `egui` 桌面端分离，�
 
 - `crates/muffrs-core`：核心引擎（`document`、`parser`、`edit`、`projection`、`blocks`、`highlight`、`theme`、`commands`、`io`（编码/原子写入/草稿）、`export`、`math`、`mermaid`、`html`、`image`、`spellcheck`、`unicode`、`diagnostics`）
 - `crates/muffrs-app`：基于 `eframe` / `egui` 的原生桌面界面（主窗口、菜单栏、多标签栏、侧边栏、WYSIWYG/源码/分屏编辑器、查找替换栏、快速打开、偏好设置、帮助与状态栏、会话/草稿持久化）
-- `resources/translations`：由 Muffin Qt Linguist 源文件生成的 15 种界面语言目录
+- `resources/translations`：由 Muffin Qt Linguist 源文件生成的 15 种界面语言目录，以及 Muffrs 自有覆盖词条
+- `resources/help`：全部 15 种语言的内置帮助文档（快速开始、Markdown 参考、致谢）
 
 完整功能对齐清单见 [docs/PARITY_MATRIX.md](docs/PARITY_MATRIX.md)。
 

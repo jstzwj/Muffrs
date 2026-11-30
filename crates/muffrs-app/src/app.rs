@@ -22,7 +22,7 @@ use muffrs_core::projection::line_col_from_offset;
 use muffrs_core::theme::{ContentWidth, ThemeDefinition, ThemeManager};
 
 use crate::editor::{recompute_matches, show_editor_surface, show_find_bar};
-use crate::i18n::{SUPPORTED_LANGUAGES, tr};
+use crate::i18n::{SUPPORTED_LANGUAGES, help_document, tr, trf};
 use crate::render::{apply_theme_to_egui, to_color32};
 use crate::session::{SessionState, SessionTab};
 use crate::sidebar::{SidebarAction, SidebarState, SidebarTab, show_sidebar};
@@ -59,30 +59,11 @@ fn main() {
 ```
 "#;
 
-const MARKDOWN_REF_MD: &str = r#"# Markdown Reference
-
-## Headings
-Use `#` through `######` (or `Ctrl+1` .. `Ctrl+6`).
-
-## Inline Formatting
-- **Strong** (`**text**`, `Ctrl+B`)
-- *Emphasis* (`*text*`, `Ctrl+I`)
-- `Inline Code` (`` `code` ``)
-- ~~Strikethrough~~ (`~~text~~`)
-- ==Highlight== (`==text==`)
-- Inline Math: `$a^2 + b^2 = c^2$`
-
-## Tables
-| Feature | Muffin (C++/Qt) | Muffrs (Rust/egui) |
-| --- | --- | --- |
-| Built-in Themes | 5 CSS themes | 5 built-in + custom CSS/JSON |
-| Editor Modes | WYSIWYG / Source | WYSIWYG / Source / Split |
-"#;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpTopic {
     QuickStart,
     MarkdownReference,
+    Acknowledgements,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -346,7 +327,7 @@ impl MuffrsApp {
             tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
             tab.editing_block_index = None;
             self.active_tab = pos;
-            self.status_message = Some(format!("Recovered {}", draft.title));
+            self.status_message = Some(self.tf("Recovered %1", &[&draft.title]));
             self.show_recovery = !self.pending_recovery.is_empty();
             return;
         }
@@ -356,7 +337,7 @@ impl MuffrsApp {
         tab.cursor_offset = draft.cursor_offset.min(tab.session.source().len());
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
-        self.status_message = Some(format!("Recovered {}", draft.title));
+        self.status_message = Some(self.tf("Recovered %1", &[&draft.title]));
         self.show_recovery = !self.pending_recovery.is_empty();
     }
 
@@ -400,6 +381,14 @@ impl MuffrsApp {
         &mut self.tabs[idx]
     }
 
+    fn t(&self, key: &str) -> String {
+        tr(&self.prefs.ui_language, key)
+    }
+
+    fn tf(&self, key: &str, args: &[&dyn std::fmt::Display]) -> String {
+        trf(&self.prefs.ui_language, key, args)
+    }
+
     fn open_folder(&mut self, folder: PathBuf) {
         let folder = std::path::absolute(&folder).unwrap_or(folder);
         self.sidebar.set_workspace(Some(folder));
@@ -428,7 +417,7 @@ impl MuffrsApp {
                 self.status_message = None;
             }
             Err(err) => {
-                self.status_message = Some(format!("Failed to open file: {err}"));
+                self.status_message = Some(self.tf("Failed to open file: %1", &[&err]));
             }
         }
     }
@@ -471,10 +460,10 @@ impl MuffrsApp {
                 let _ = self.drafts.remove(&tab.draft_id);
                 self.prefs.record_recent_file(path.clone());
                 let _ = self.prefs.save(&self.paths);
-                self.status_message = Some(format!("Saved {}", path.display()));
+                self.status_message = Some(self.tf("Saved %1", &[&path.display()]));
             }
             Err(err) => {
-                self.status_message = Some(format!("Save failed: {err}"));
+                self.status_message = Some(self.tf("Save failed: %1", &[&err]));
             }
         }
     }
@@ -543,13 +532,13 @@ impl MuffrsApp {
                     insert_block(source, cursor, &snippet)
                 });
                 self.status_message = Some(if let Some(target) = insertion.copied_to {
-                    format!("Inserted image from {}", target.display())
+                    self.tf("Inserted image from %1", &[&target.display()])
                 } else {
-                    format!("Inserted image {}", insertion.markdown_path)
+                    self.tf("Inserted image %1", &[&insertion.markdown_path])
                 });
             }
             Err(err) => {
-                self.status_message = Some(format!("Image insertion failed: {err}"));
+                self.status_message = Some(self.tf("Image insertion failed: %1", &[&err]));
             }
         }
     }
@@ -592,7 +581,7 @@ impl MuffrsApp {
                 }
             }
             if saved > 0 {
-                self.status_message = Some(format!("Autosaved {saved} file(s)"));
+                self.status_message = Some(self.tf("Autosaved %1 file(s)", &[&saved]));
                 ctx.request_repaint();
             }
         }
@@ -619,10 +608,8 @@ impl MuffrsApp {
                 if !self.tabs[idx].external_change {
                     self.tabs[idx].external_change = true;
                     self.tabs[idx].external_stamp = Some(stamp);
-                    self.status_message = Some(format!(
-                        "{} changed on disk while you have unsaved edits",
-                        self.tabs[idx].session.display_name()
-                    ));
+                    self.status_message =
+                        Some(self.t("This file changed on disk while you have unsaved edits."));
                 }
             } else if let Ok(loaded) = read_text_file(&path) {
                 let tab = &mut self.tabs[idx];
@@ -652,10 +639,10 @@ impl MuffrsApp {
                 tab.external_change = false;
                 tab.external_stamp = None;
                 let _ = self.drafts.remove(&tab.draft_id);
-                self.status_message = Some(format!("Reloaded {}", path.display()));
+                self.status_message = Some(self.tf("Reloaded %1", &[&path.display()]));
             }
             Err(err) => {
-                self.status_message = Some(format!("Reload failed: {err}"));
+                self.status_message = Some(self.tf("Reload failed: %1", &[&err]));
             }
         }
     }
@@ -667,7 +654,7 @@ impl MuffrsApp {
             .take()
             .or_else(|| tab.session.file_path().and_then(|p| FileStamp::read(p)));
         tab.external_change = false;
-        self.status_message = Some("Kept local edits".to_string());
+        self.status_message = Some(self.t("Kept local edits"));
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context, id: &str) {
@@ -740,18 +727,17 @@ impl MuffrsApp {
                     match std::fs::write(&dest, html) {
                         Ok(()) => {
                             self.status_message =
-                                Some(format!("Exported HTML to {}", dest.display()));
+                                Some(self.tf("Exported HTML to %1", &[&dest.display()]));
                         }
                         Err(err) => {
-                            self.status_message = Some(format!("HTML export failed: {err}"));
+                            self.status_message = Some(self.tf("HTML export failed: %1", &[&err]));
                         }
                     }
                 }
             }
             "file.export_pdf" | "file.export_image" | "file.export_docx" => {
-                self.status_message = Some(
-                    "Export format queued — see docs/PARITY_MATRIX.md for roadmap.".to_string(),
-                );
+                self.status_message =
+                    Some(self.t("Export format queued — see docs/PARITY_MATRIX.md for roadmap."));
             }
             "file.preferences" => {
                 self.show_preferences = true;
@@ -774,12 +760,12 @@ impl MuffrsApp {
             "edit.copy_markdown" => {
                 let text = self.current_tab().session.source().to_string();
                 ctx.copy_text(text);
-                self.status_message = Some("Copied Markdown to clipboard".to_string());
+                self.status_message = Some(self.t("Copied Markdown to clipboard"));
             }
             "edit.copy_html" => {
                 let html = render_html_fragment(self.current_tab().session.source());
                 ctx.copy_text(html);
-                self.status_message = Some("Copied HTML to clipboard".to_string());
+                self.status_message = Some(self.t("Copied HTML to clipboard"));
             }
             "edit.move_line_up" => {
                 self.apply_source_transform(|src, cur| move_line(src, cur, true))
@@ -1002,6 +988,7 @@ impl MuffrsApp {
             }
             "help.quick_start" => self.help_topic = Some(HelpTopic::QuickStart),
             "help.markdown_ref" => self.help_topic = Some(HelpTopic::MarkdownReference),
+            "help.acknowledgements" => self.help_topic = Some(HelpTopic::Acknowledgements),
             "help.about" => self.show_about = true,
             _ => {}
         }
@@ -1149,12 +1136,12 @@ impl MuffrsApp {
                             }
                         }
                         ui.separator();
-                        if ui.button("Open Themes Folder...").clicked() {
+                        if ui.button(tr(&lang, "Open Themes Folder")).clicked() {
                             let _ = self.paths.ensure_dirs();
                             let _ = open::that(&self.paths.themes_dir);
                             ui.close();
                         }
-                        if ui.button("Refresh Themes").clicked() {
+                        if ui.button(tr(&lang, "Refresh Themes")).clicked() {
                             self.theme_manager.refresh();
                             ui.close();
                         }
@@ -1233,7 +1220,7 @@ impl MuffrsApp {
                     ui.menu_button(tr(lang, title), |ui| {
                         if *dynamic_id == DynamicMenu::RecentFiles {
                             if self.prefs.recent_files.is_empty() {
-                                ui.weak("(No recent files)");
+                                ui.weak(tr(lang, "No recent files"));
                             } else {
                                 for path in &self.prefs.recent_files {
                                     let label = path.display().to_string();
@@ -1276,7 +1263,7 @@ impl MuffrsApp {
             }
             if ui
                 .small_button("+")
-                .on_hover_text("New Tab (Ctrl+N)")
+                .on_hover_text(format!("{} (Ctrl+N)", self.t("New Tab")))
                 .clicked()
             {
                 add_new = true;
@@ -1297,6 +1284,7 @@ impl MuffrsApp {
     }
 
     fn render_status_bar(&mut self, ui: &mut Ui) {
+        let lang = self.prefs.ui_language.clone();
         let tab = self.current_tab();
         let stats = tab.session.stats();
         let lc = line_col_from_offset(tab.session.source(), tab.cursor_offset);
@@ -1317,7 +1305,7 @@ impl MuffrsApp {
             };
             if ui
                 .small_button(sidebar_icon)
-                .on_hover_text("Toggle Sidebar (Ctrl+Shift+L)")
+                .on_hover_text(format!("{} (Ctrl+Shift+L)", self.t("Toggle Sidebar")))
                 .clicked()
             {
                 toggle_sidebar = true;
@@ -1330,7 +1318,7 @@ impl MuffrsApp {
                 EditorViewMode::Split,
             ] {
                 if ui
-                    .selectable_label(view_mode == mode, mode.label())
+                    .selectable_label(view_mode == mode, view_mode_label(&lang, mode))
                     .clicked()
                 {
                     next_mode = Some(mode);
@@ -1339,7 +1327,7 @@ impl MuffrsApp {
 
             if locked {
                 ui.separator();
-                ui.label(RichText::new("🔒 Locked").small());
+                ui.label(RichText::new(format!("🔒 {}", self.t("Locked"))).small());
             }
 
             if let Some(msg) = &self.status_message {
@@ -1349,8 +1337,8 @@ impl MuffrsApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .small_button(format!("{} words", stats.words))
-                    .on_hover_text("Click for document statistics")
+                    .small_button(trf(&lang, "%1 words", &[&stats.words]))
+                    .on_hover_text(tr(&lang, "Click to view document statistics"))
                     .clicked()
                 {
                     toggle_stats = true;
@@ -1360,7 +1348,7 @@ impl MuffrsApp {
                 ui.separator();
                 ui.weak(line_ending);
                 ui.separator();
-                ui.weak(format!("Ln {}, Col {}", lc.line, lc.column));
+                ui.weak(trf(&lang, "Ln %1, Col %2", &[&lc.line, &lc.column]));
                 ui.separator();
                 ui.weak(format!("{parse_ms:.1} ms"));
             });
@@ -1392,10 +1380,10 @@ impl MuffrsApp {
                 .resizable(true)
                 .default_width(560.0)
                 .show(ctx, |ui| {
-                    ui.label(
-                        "Muffrs found unsaved work from a previous session. \
-                         Recover a draft to keep editing it, or discard it permanently.",
-                    );
+                    ui.label(tr(
+                        &lang,
+                        "Muffrs found unsaved work from a previous session. Recover a draft to keep editing it, or discard it permanently.",
+                    ));
                     ui.separator();
                     egui::ScrollArea::vertical()
                         .max_height(320.0)
@@ -1411,14 +1399,17 @@ impl MuffrsApp {
                                         ui.horizontal(|ui| {
                                             ui.strong(&draft.title);
                                             ui.weak(draft.original_path.as_ref().map_or_else(
-                                                || "(untitled)".to_string(),
+                                                || tr(&lang, "(untitled)"),
                                                 |p| p.display().to_string(),
                                             ));
                                         });
-                                        ui.weak(format!(
-                                            "Saved {} · {} characters",
-                                            format_age(draft.age_seconds()),
-                                            draft.source.chars().count()
+                                        ui.weak(trf(
+                                            &lang,
+                                            "Saved %1 · %2 characters",
+                                            &[
+                                                &format_age(&lang, draft.age_seconds()),
+                                                &draft.source.chars().count(),
+                                            ],
                                         ));
                                         let preview: String = draft
                                             .source
@@ -1432,10 +1423,10 @@ impl MuffrsApp {
                                             ui.label(RichText::new(preview).italics().size(12.0));
                                         }
                                         ui.horizontal(|ui| {
-                                            if ui.button("Recover").clicked() {
+                                            if ui.button(tr(&lang, "Restore")).clicked() {
                                                 recover_idx = Some(idx);
                                             }
-                                            if ui.button(tr(&lang, "Discard All")).clicked() {
+                                            if ui.button(tr(&lang, "Discard")).clicked() {
                                                 discard_idx = Some(idx);
                                             }
                                         });
@@ -1445,7 +1436,7 @@ impl MuffrsApp {
                         });
                     ui.separator();
                     ui.horizontal(|ui| {
-                        if ui.button("Recover All").clicked() {
+                        if ui.button(tr(&lang, "Recover All")).clicked() {
                             recover_all = true;
                         }
                         if ui.button(tr(&lang, "Discard All")).clicked() {
@@ -1488,18 +1479,20 @@ impl MuffrsApp {
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
-                        ui.label(format!(
-                            "“{tab_title}” has unsaved changes. Save before closing?"
+                        ui.label(trf(
+                            &lang,
+                            "“%1” has unsaved changes. Save before closing?",
+                            &[&tab_title],
                         ));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             if ui.button(tr(&lang, "Save")).clicked() {
                                 save = true;
                             }
-                            if ui.button("Discard").clicked() {
+                            if ui.button(tr(&lang, "Discard")).clicked() {
                                 discard = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(tr(&lang, "Cancel")).clicked() {
                                 ui.close();
                             }
                         });
@@ -1534,8 +1527,10 @@ impl MuffrsApp {
                         .iter()
                         .filter(|tab| tab.session.is_modified())
                         .count();
-                    ui.label(format!(
-                        "{modified} document(s) have unsaved changes. Save before quitting?"
+                    ui.label(trf(
+                        &lang,
+                        "%1 document(s) have unsaved changes. Save before quitting?",
+                        &[&modified],
                     ));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1545,7 +1540,7 @@ impl MuffrsApp {
                         if ui.button(tr(&lang, "Quit")).clicked() {
                             discard_quit = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr(&lang, "Cancel")).clicked() {
                             ui.close();
                         }
                     });
@@ -1574,9 +1569,10 @@ impl MuffrsApp {
         }
 
         if self.show_quick_open {
+            let lang = self.prefs.ui_language.clone();
             let mut open = self.show_quick_open;
             let mut chosen: Option<PathBuf> = None;
-            Window::new("Quick Open (Ctrl+P)")
+            Window::new(format!("{} (Ctrl+P)", tr(&lang, "Quick Open...")))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -1584,7 +1580,7 @@ impl MuffrsApp {
                 .show(ctx, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.quick_open_query)
-                            .hint_text("Type filename or path...")
+                            .hint_text(tr(&lang, "Type filename or path..."))
                             .desired_width(f32::INFINITY),
                     );
                     ui.separator();
@@ -1614,7 +1610,7 @@ impl MuffrsApp {
                                 }
                             }
                             if shown == 0 {
-                                ui.weak("No matching files.");
+                                ui.weak(tr(&lang, "No matching files"));
                             }
                         });
                 });
@@ -1626,28 +1622,29 @@ impl MuffrsApp {
         }
 
         if self.show_stats_popup {
+            let lang = self.prefs.ui_language.clone();
             let mut open = self.show_stats_popup;
             let stats = self.current_tab().session.stats();
-            Window::new("Document Statistics")
+            Window::new(tr(&lang, "Document Statistics"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
                     egui::Grid::new("stats_grid").num_columns(2).show(ui, |ui| {
-                        ui.label("Words:");
+                        ui.label(format!("{}:", tr(&lang, "Words")));
                         ui.strong(stats.words.to_string());
                         ui.end_row();
-                        ui.label("Characters:");
+                        ui.label(format!("{}:", tr(&lang, "Characters")));
                         ui.strong(stats.characters.to_string());
                         ui.end_row();
-                        ui.label("Characters (no spaces):");
+                        ui.label(format!("{}:", tr(&lang, "Characters (no spaces)")));
                         ui.strong(stats.characters_no_spaces.to_string());
                         ui.end_row();
-                        ui.label("Lines:");
+                        ui.label(format!("{}:", tr(&lang, "Lines")));
                         ui.strong(stats.lines.to_string());
                         ui.end_row();
-                        ui.label("Reading time:");
-                        ui.strong(format!("~{} min", stats.reading_minutes));
+                        ui.label(format!("{}:", tr(&lang, "Reading time")));
+                        ui.strong(trf(&lang, "~%1 min", &[&stats.reading_minutes]));
                         ui.end_row();
                     });
                 });
@@ -1655,11 +1652,12 @@ impl MuffrsApp {
         }
 
         if self.show_preferences {
+            let lang = self.prefs.ui_language.clone();
             let mut open = self.show_preferences;
             let mut prefs_changed = false;
             let mut theme_to_apply: Option<String> = None;
 
-            Window::new("Preferences")
+            Window::new(tr(&lang, "Preferences"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -1669,12 +1667,12 @@ impl MuffrsApp {
                         ui.selectable_value(
                             &mut self.prefs_tab,
                             PrefsTab::Appearance,
-                            "Appearance",
+                            tr(&lang, "Appearance"),
                         );
                         ui.selectable_value(
                             &mut self.prefs_tab,
                             PrefsTab::Editor,
-                            "Editor & Files",
+                            format!("{} & {}", tr(&lang, "Editor"), tr(&lang, "Files")),
                         );
                     });
                     ui.separator();
@@ -1682,7 +1680,7 @@ impl MuffrsApp {
                     match self.prefs_tab {
                         PrefsTab::Appearance => {
                             ui.horizontal(|ui| {
-                                ui.label("Theme:");
+                                ui.label(format!("{}:", tr(&lang, "Theme")));
                                 egui::ComboBox::from_id_salt("prefs_theme")
                                     .selected_text(&self.active_theme.label)
                                     .show_ui(ui, |ui| {
@@ -1700,7 +1698,7 @@ impl MuffrsApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("UI Language:");
+                                ui.label(format!("{}:", tr(&lang, "Language")));
                                 let current_name =
                                     crate::i18n::native_name(&self.prefs.ui_language);
                                 egui::ComboBox::from_id_salt("prefs_lang")
@@ -1721,7 +1719,7 @@ impl MuffrsApp {
                                     });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Font Size:");
+                                ui.label(format!("{}:", tr(&lang, "Font Size (px)")));
                                 if ui
                                     .add(
                                         egui::Slider::new(
@@ -1736,9 +1734,12 @@ impl MuffrsApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Content Width:");
+                                ui.label(format!("{}:", tr(&lang, "Content Width")));
                                 egui::ComboBox::from_id_salt("prefs_width")
-                                    .selected_text(self.prefs.content_width.label())
+                                    .selected_text(content_width_label(
+                                        &lang,
+                                        self.prefs.content_width,
+                                    ))
                                     .show_ui(ui, |ui| {
                                         for w in [
                                             ContentWidth::ThemeDefault,
@@ -1751,7 +1752,7 @@ impl MuffrsApp {
                                                 .selectable_value(
                                                     &mut self.prefs.content_width,
                                                     w,
-                                                    w.label(),
+                                                    content_width_label(&lang, w),
                                                 )
                                                 .changed()
                                             {
@@ -1765,7 +1766,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.smart_punctuation,
-                                    "Smart punctuation (curly quotes, dashes, ellipsis)",
+                                    tr(&lang, "Smart Punctuation"),
                                 )
                                 .changed()
                             {
@@ -1774,7 +1775,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.single_newline_hard_break,
-                                    "Treat single newline as hard line break",
+                                    tr(&lang, "Break on Single Newline"),
                                 )
                                 .changed()
                             {
@@ -1783,7 +1784,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.ensure_trailing_newline,
-                                    "Ensure trailing newline on save",
+                                    tr(&lang, "Ensure Trailing Newline on Save"),
                                 )
                                 .changed()
                             {
@@ -1792,7 +1793,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.restore_session_on_startup,
-                                    "Restore previous session on startup",
+                                    tr(&lang, "Restore previous session"),
                                 )
                                 .changed()
                             {
@@ -1800,16 +1801,13 @@ impl MuffrsApp {
                             }
                             ui.separator();
                             if ui
-                                .checkbox(
-                                    &mut self.prefs.autosave_enabled,
-                                    "Automatically save files on a timer",
-                                )
+                                .checkbox(&mut self.prefs.autosave_enabled, tr(&lang, "Auto Save"))
                                 .changed()
                             {
                                 prefs_changed = true;
                             }
                             ui.horizontal(|ui| {
-                                ui.label("Autosave interval:");
+                                ui.label(format!("{}:", tr(&lang, "Autosave interval")));
                                 if ui
                                     .add(
                                         egui::Slider::new(
@@ -1825,21 +1823,9 @@ impl MuffrsApp {
                             });
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label("Image insertion:");
-                                let current = match &self.prefs.image_policy.action {
-                                    ImageInsertAction::NoAction => "No automatic action",
-                                    ImageInsertAction::CopyToCurrentDir => {
-                                        "Copy to document folder"
-                                    }
-                                    ImageInsertAction::CopyToAssets => "Copy to ./assets",
-                                    ImageInsertAction::CopyToFilenameAssets => {
-                                        "Copy to ./<filename>.assets"
-                                    }
-                                    ImageInsertAction::Upload => "Upload via command",
-                                    ImageInsertAction::CopyToCustomFolder(_) => {
-                                        "Copy to custom folder"
-                                    }
-                                };
+                                ui.label(format!("{}:", tr(&lang, "When Inserting Images")));
+                                let current =
+                                    image_action_label(&lang, &self.prefs.image_policy.action);
                                 egui::ComboBox::from_id_salt("prefs_image_action")
                                     .selected_text(current)
                                     .show_ui(ui, |ui| {
@@ -1853,24 +1839,7 @@ impl MuffrsApp {
                                             ),
                                         ];
                                         for action in actions {
-                                            let label = match &action {
-                                                ImageInsertAction::NoAction => {
-                                                    "No automatic action"
-                                                }
-                                                ImageInsertAction::CopyToCurrentDir => {
-                                                    "Copy to document folder"
-                                                }
-                                                ImageInsertAction::CopyToAssets => {
-                                                    "Copy to ./assets"
-                                                }
-                                                ImageInsertAction::CopyToFilenameAssets => {
-                                                    "Copy to ./<filename>.assets"
-                                                }
-                                                ImageInsertAction::Upload => "Upload via command",
-                                                ImageInsertAction::CopyToCustomFolder(_) => {
-                                                    "Copy to custom folder"
-                                                }
-                                            };
+                                            let label = image_action_label(&lang, &action);
                                             if ui
                                                 .selectable_label(
                                                     std::mem::discriminant(
@@ -1890,7 +1859,7 @@ impl MuffrsApp {
                                 &mut self.prefs.image_policy.action
                             {
                                 ui.horizontal(|ui| {
-                                    ui.label("Custom folder:");
+                                    ui.label(format!("{}:", tr(&lang, "Folder")));
                                     if ui.text_edit_singleline(folder).changed() {
                                         prefs_changed = true;
                                     }
@@ -1899,7 +1868,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.image_policy.prefer_relative_path,
-                                    "Prefer relative image paths",
+                                    tr(&lang, "Prefer relative paths"),
                                 )
                                 .changed()
                             {
@@ -1908,7 +1877,7 @@ impl MuffrsApp {
                             if ui
                                 .checkbox(
                                     &mut self.prefs.image_policy.url_escape_spaces,
-                                    "Percent-encode spaces in image links",
+                                    tr(&lang, "Auto-escape image URLs on insertion"),
                                 )
                                 .changed()
                             {
@@ -1934,11 +1903,16 @@ impl MuffrsApp {
         }
 
         if let Some(topic) = self.help_topic {
+            let lang = self.prefs.ui_language.clone();
             let mut open = true;
-            let (title, body) = match topic {
-                HelpTopic::QuickStart => ("Quick Start", QUICK_START_MD),
-                HelpTopic::MarkdownReference => ("Markdown Reference", MARKDOWN_REF_MD),
+            let (title, topic_key) = match topic {
+                HelpTopic::QuickStart => (tr(&lang, "Quick Start"), "quick-start"),
+                HelpTopic::MarkdownReference => {
+                    (tr(&lang, "Markdown Reference"), "markdown-reference")
+                }
+                HelpTopic::Acknowledgements => (tr(&lang, "Acknowledgements"), "acknowledgements"),
             };
+            let body = help_document(&lang, topic_key);
             Window::new(title)
                 .open(&mut open)
                 .default_width(540.0)
@@ -1954,19 +1928,24 @@ impl MuffrsApp {
         }
 
         if self.show_about {
+            let lang = self.prefs.ui_language.clone();
             let mut open = self.show_about;
-            Window::new("About Muffrs")
+            Window::new(tr(&lang, "About Muffrs"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
                     ui.heading(format!("Muffrs {}", env!("CARGO_PKG_VERSION")));
-                    ui.label(
+                    ui.label(tr(
+                        &lang,
                         "A native, lightweight, WYSIWYG Markdown editor written in Rust & egui.",
-                    );
+                    ));
                     ui.add_space(6.0);
-                    ui.weak("1:1 replica of Muffin (https://github.com/jstzwj/Muffin)");
-                    ui.weak("License: MIT");
+                    ui.weak(tr(
+                        &lang,
+                        "1:1 replica of Muffin (https://github.com/jstzwj/Muffin)",
+                    ));
+                    ui.weak(tr(&lang, "License: MIT"));
                 });
             self.show_about = open;
         }
@@ -2056,12 +2035,15 @@ impl eframe::App for MuffrsApp {
                                 .strong()
                                 .color(warning),
                         );
-                        ui.label("This file changed on disk while you have unsaved edits.");
+                        ui.label(tr(
+                            &lang,
+                            "This file changed on disk while you have unsaved edits.",
+                        ));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Keep Local Edits").clicked() {
+                            if ui.button(tr(&lang, "Keep Local Edits")).clicked() {
                                 do_keep = true;
                             }
-                            if ui.button("Reload from Disk").clicked() {
+                            if ui.button(tr(&lang, "Reload from Disk")).clicked() {
                                 do_reload = true;
                             }
                         });
@@ -2128,8 +2110,9 @@ impl eframe::App for MuffrsApp {
             .show(ui, |ui| {
                 let theme = self.active_theme.clone();
                 let prefs = self.prefs.clone();
+                let lang = self.prefs.ui_language.clone();
                 let tab = self.current_tab_mut();
-                show_find_bar(ui, tab);
+                show_find_bar(ui, tab, &lang);
                 show_editor_surface(ui, tab, &theme, &prefs);
             });
 
@@ -2163,11 +2146,44 @@ fn is_image_path(path: &std::path::Path) -> bool {
         })
 }
 
-fn format_age(seconds: u64) -> String {
+fn view_mode_label(lang: &str, mode: EditorViewMode) -> String {
+    match mode {
+        EditorViewMode::Wysiwyg => "WYSIWYG".to_string(),
+        EditorViewMode::Source => tr(lang, "Source Code Mode"),
+        EditorViewMode::Split => tr(lang, "Split layout"),
+    }
+}
+
+fn content_width_label(lang: &str, width: ContentWidth) -> String {
+    match width {
+        ContentWidth::ThemeDefault => tr(lang, "Theme Default"),
+        ContentWidth::Narrow => tr(lang, "Narrow (860 px)"),
+        ContentWidth::Comfortable => tr(lang, "Comfortable (1024 px)"),
+        ContentWidth::Wide => tr(lang, "Wide (1200 px)"),
+        ContentWidth::FullWidth => tr(lang, "Full Width"),
+    }
+}
+
+fn image_action_label(lang: &str, action: &ImageInsertAction) -> String {
+    match action {
+        ImageInsertAction::NoAction => tr(lang, "No automatic action"),
+        ImageInsertAction::CopyToCurrentDir => tr(lang, "Copy image to current folder (./)"),
+        ImageInsertAction::CopyToAssets => tr(lang, "Copy image to ./assets folder"),
+        ImageInsertAction::CopyToFilenameAssets => {
+            trf(lang, "Copy image to ./%1 folder", &[&"<filename>.assets"])
+        }
+        ImageInsertAction::Upload => tr(lang, "Upload image"),
+        ImageInsertAction::CopyToCustomFolder(folder) => {
+            trf(lang, "Copy image to ./%1 folder", &[folder])
+        }
+    }
+}
+
+fn format_age(lang: &str, seconds: u64) -> String {
     match seconds {
-        0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86_399 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86_400),
+        0..=59 => tr(lang, "just now"),
+        60..=3599 => trf(lang, "%1 min ago", &[&(seconds / 60)]),
+        3600..=86_399 => trf(lang, "%1 h ago", &[&(seconds / 3600)]),
+        _ => trf(lang, "%1 d ago", &[&(seconds / 86_400)]),
     }
 }

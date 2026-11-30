@@ -20,7 +20,7 @@
 
 **Muffrs** is a faithful Rust + `egui` (`eframe`) port of **Muffin** (`G:\github\Muffin`, baseline `v0.7.17`). It mirrors Muffin's modular architecture, command registry, menu bar, five built-in themes (`GitHub`, `Newsprint`, `Night`, `Pixyll`, `Whitey`), custom CSS/JSON theming, WYSIWYG + synchronized Source editing, multi-tab workflow, sidebar (Outline, File Tree, Folder Search), Quick Open, Find & Replace, status bar with word statistics, and export pipeline.
 
-The current milestone also includes crash-safe recovery drafts, session restore, optional autosave, polling for external file changes, atomic writes, UTF-8/UTF-16 encoding detection, themed Markdown syntax highlighting in Source mode, syntax-highlighted code fences, local image previews with drag-and-drop insertion, and embedded catalogs for all 15 Muffin UI languages (menus, sidebar, and major dialogs).
+The current milestone also includes crash-safe recovery drafts, session restore, optional autosave, polling for external file changes, atomic writes, UTF-8/UTF-16 encoding detection, themed Markdown syntax highlighting in Source mode, syntax-highlighted code fences, local image previews with drag-and-drop insertion, and a complete 15-language UI: menus, sidebar, editor hints, find/replace, status bar, dialogs, About, and the built-in Quick Start / Markdown Reference / Acknowledgements help documents are all localized.
 
 ## Architecture
 
@@ -46,7 +46,8 @@ The Cargo workspace splits the GUI-independent engine from the `egui` desktop sh
 | `muffrs-core::unicode` | Unicode grapheme & word-boundary segmentation | `src/unicode/` |
 | `muffrs-core::diagnostics` | Parse timing and performance probes | `src/diagnostics/` |
 | `muffrs-app` (`muffrs`) | `eframe`/`egui` MainWindow, menus, tabs, sidebar, WYSIWYG/Source/Split editor, dialogs, status bar, session/draft persistence | `src/app/`, `src/editor/`, `src/render/`, `src/icons/` |
-| `resources/translations` | 15 UI language catalogs generated from Muffin's Qt Linguist sources | `translations/` |
+| `resources/translations` | 15 UI language catalogs generated from Muffin's Qt Linguist sources, plus Muffrs-specific override strings | `translations/` |
+| `resources/help` | Localized in-app help topics (Quick Start, Markdown Reference, Acknowledgements) for all 15 languages | `resources/help/` |
 
 See [docs/PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for the detailed 1:1 parity matrix and phased roadmap.
 

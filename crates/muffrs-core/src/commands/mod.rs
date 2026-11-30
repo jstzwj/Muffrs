@@ -140,7 +140,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "file.export_html_plain",
             CommandCategory::File,
-            "HTML (without styles)",
+            "HTML (without Styles)",
             "",
             false,
             false,
@@ -277,7 +277,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "edit.find_in_folder",
             CommandCategory::Edit,
-            "Find in Folder...",
+            "Find in Folder…",
             "Ctrl+Shift+F",
             false,
             false,
@@ -391,7 +391,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.math_block",
             CommandCategory::Math,
-            "Math Block",
+            "Formula Block",
             "Ctrl+Shift+M",
             false,
             true,
@@ -399,7 +399,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.code_block",
             CommandCategory::Code,
-            "Code Fences",
+            "Code Blocks",
             "Ctrl+Shift+K",
             false,
             true,
@@ -455,7 +455,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.yaml",
             CommandCategory::Paragraph,
-            "YAML Front Matter",
+            "YAML",
             "",
             false,
             true,
@@ -463,7 +463,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.toml",
             CommandCategory::Paragraph,
-            "TOML Front Matter",
+            "TOML",
             "",
             false,
             true,
@@ -471,7 +471,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.json",
             CommandCategory::Paragraph,
-            "JSON Front Matter",
+            "JSON",
             "",
             false,
             true,
@@ -479,7 +479,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "paragraph.hr",
             CommandCategory::Paragraph,
-            "Horizontal Line",
+            "Horizontal Rule",
             "",
             false,
             true,
@@ -496,7 +496,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "format.bold",
             CommandCategory::Format,
-            "Strong",
+            "Bold",
             "Ctrl+B",
             false,
             true,
@@ -504,7 +504,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "format.italic",
             CommandCategory::Format,
-            "Emphasis",
+            "Italic",
             "Ctrl+I",
             false,
             true,
@@ -520,7 +520,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "format.inline_math",
             CommandCategory::Format,
-            "Inline Math",
+            "Inline Formula",
             "",
             false,
             true,
@@ -528,7 +528,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "format.strike",
             CommandCategory::Format,
-            "Strike",
+            "Strikethrough",
             "Alt+Shift+5",
             false,
             true,
@@ -593,7 +593,7 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
         cmd(
             "view.split",
             CommandCategory::View,
-            "Split View",
+            "Split layout",
             "",
             true,
             false,
@@ -683,6 +683,14 @@ pub fn command_declarations() -> &'static [CommandDeclaration] {
             "help.markdown_ref",
             CommandCategory::Help,
             "Markdown Reference",
+            "",
+            false,
+            false,
+        ),
+        cmd(
+            "help.acknowledgements",
+            CommandCategory::Help,
+            "Acknowledgements",
             "",
             false,
             false,
@@ -875,6 +883,7 @@ pub fn main_menu_spec() -> Vec<MenuSpec> {
             items: vec![
                 MenuItem::Action("help.quick_start"),
                 MenuItem::Action("help.markdown_ref"),
+                MenuItem::Action("help.acknowledgements"),
                 MenuItem::Separator,
                 MenuItem::Action("help.about"),
             ],

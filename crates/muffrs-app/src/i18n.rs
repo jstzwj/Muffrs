@@ -12,7 +12,6 @@ pub struct UiLanguage {
     pub native_name: &'static str,
     pub english_name: &'static str,
 }
-
 /// All 15 UI languages supported by Muffin.
 pub const SUPPORTED_LANGUAGES: &[UiLanguage] = &[
     UiLanguage {
@@ -110,8 +109,31 @@ pub fn tr(lang: &str, key: &str) -> String {
     }
     catalog(lang)
         .and_then(|map| map.get(key))
-        .cloned()
+        .map(|text| clean_translation(text.clone()))
         .unwrap_or_else(|| key.to_string())
+}
+
+/// Removes Qt `(&X)` keyboard accelerators that do not apply to egui menus.
+fn clean_translation(mut text: String) -> String {
+    if text.ends_with(')')
+        && let Some(start) = text.rfind("(&")
+    {
+        let accelerator = &text[start + 2..text.len() - 1];
+        if !accelerator.is_empty() && accelerator.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+            text.truncate(start);
+            text = text.trim_end().to_string();
+        }
+    }
+    text
+}
+
+/// Translates a source string and substitutes Muffin-style `%1`..`%N` placeholders.
+pub fn trf(lang: &str, key: &str, args: &[&dyn std::fmt::Display]) -> String {
+    let mut text = tr(lang, key);
+    for (index, arg) in args.iter().enumerate() {
+        text = text.replace(&format!("%{}", index + 1), &arg.to_string());
+    }
+    text
 }
 
 fn catalog(lang: &str) -> Option<&'static HashMap<String, String>> {
@@ -132,53 +154,140 @@ fn catalog(lang: &str) -> Option<&'static HashMap<String, String>> {
 
     match lang {
         "zh_CN" => Some(ZH_CN.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/zh_CN.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/zh_CN.json"),
+                include_str!("../../../resources/translations/overrides/zh_CN.json"),
+            )
         })),
         "zh_TW" => Some(ZH_TW.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/zh_TW.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/zh_TW.json"),
+                include_str!("../../../resources/translations/overrides/zh_TW.json"),
+            )
         })),
         "ja" => Some(JA.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/ja.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/ja.json"),
+                include_str!("../../../resources/translations/overrides/ja.json"),
+            )
         })),
         "ko" => Some(KO.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/ko.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/ko.json"),
+                include_str!("../../../resources/translations/overrides/ko.json"),
+            )
         })),
         "vi" => Some(VI.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/vi.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/vi.json"),
+                include_str!("../../../resources/translations/overrides/vi.json"),
+            )
         })),
         "fr" => Some(FR.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/fr.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/fr.json"),
+                include_str!("../../../resources/translations/overrides/fr.json"),
+            )
         })),
         "es" => Some(ES.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/es.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/es.json"),
+                include_str!("../../../resources/translations/overrides/es.json"),
+            )
         })),
         "de" => Some(DE.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/de.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/de.json"),
+                include_str!("../../../resources/translations/overrides/de.json"),
+            )
         })),
         "pt_BR" => Some(PT_BR.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/pt_BR.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/pt_BR.json"),
+                include_str!("../../../resources/translations/overrides/pt_BR.json"),
+            )
         })),
         "ru" => Some(RU.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/ru.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/ru.json"),
+                include_str!("../../../resources/translations/overrides/ru.json"),
+            )
         })),
         "it" => Some(IT.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/it.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/it.json"),
+                include_str!("../../../resources/translations/overrides/it.json"),
+            )
         })),
         "tr" => Some(TR.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/tr.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/tr.json"),
+                include_str!("../../../resources/translations/overrides/tr.json"),
+            )
         })),
         "pl" => Some(PL.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/pl.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/pl.json"),
+                include_str!("../../../resources/translations/overrides/pl.json"),
+            )
         })),
         "nl" => Some(NL.get_or_init(|| {
-            parse_catalog(include_str!("../../../resources/translations/nl.json"))
+            parse_catalog(
+                include_str!("../../../resources/translations/nl.json"),
+                include_str!("../../../resources/translations/overrides/nl.json"),
+            )
         })),
         _ => None,
     }
 }
 
-fn parse_catalog(json: &str) -> HashMap<String, String> {
-    serde_json::from_str::<HashMap<String, String>>(json).unwrap_or_default()
+macro_rules! help_files {
+    ($topic:ident, $dir:literal) => {
+        match $topic {
+            "quick-start" => {
+                include_str!(concat!("../../../resources/help/", $dir, "quick-start.md"))
+            }
+            "markdown-reference" => include_str!(concat!(
+                "../../../resources/help/",
+                $dir,
+                "markdown-reference.md"
+            )),
+            _ => include_str!(concat!(
+                "../../../resources/help/",
+                $dir,
+                "acknowledgements.md"
+            )),
+        }
+    };
+}
+
+/// Returns the embedded, localized help document for a topic.
+pub fn help_document(lang: &str, topic: &str) -> &'static str {
+    match lang {
+        "de" => help_files!(topic, "de/"),
+        "es" => help_files!(topic, "es/"),
+        "fr" => help_files!(topic, "fr/"),
+        "it" => help_files!(topic, "it/"),
+        "ja" => help_files!(topic, "ja/"),
+        "ko" => help_files!(topic, "ko/"),
+        "nl" => help_files!(topic, "nl/"),
+        "pl" => help_files!(topic, "pl/"),
+        "pt_BR" => help_files!(topic, "pt_BR/"),
+        "ru" => help_files!(topic, "ru/"),
+        "tr" => help_files!(topic, "tr/"),
+        "vi" => help_files!(topic, "vi/"),
+        "zh_CN" => help_files!(topic, "zh_CN/"),
+        "zh_TW" => help_files!(topic, "zh_TW/"),
+        _ => help_files!(topic, ""),
+    }
+}
+
+fn parse_catalog(json: &str, overrides: &str) -> HashMap<String, String> {
+    let mut catalog = serde_json::from_str::<HashMap<String, String>>(json).unwrap_or_default();
+    if let Ok(localized) = serde_json::from_str::<HashMap<String, String>>(overrides) {
+        catalog.extend(localized);
+    }
+    catalog
 }
 
 #[cfg(test)]
@@ -212,5 +321,72 @@ mod tests {
             tr("de", "A key that does not exist"),
             "A key that does not exist"
         );
+    }
+
+    #[test]
+    fn all_command_and_menu_labels_are_translated() {
+        let specs = muffrs_core::commands::main_menu_spec();
+        let commands = muffrs_core::commands::command_declarations();
+        for lang in SUPPORTED_LANGUAGES {
+            if lang.code == "en" {
+                continue;
+            }
+            let map = catalog(lang.code).expect("catalog");
+            for command in commands {
+                assert!(
+                    map.contains_key(command.label),
+                    "{} is missing command label {:?}",
+                    lang.code,
+                    command.label
+                );
+            }
+            for spec in &specs {
+                assert!(
+                    map.contains_key(spec.title),
+                    "{} is missing menu title {:?}",
+                    lang.code,
+                    spec.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_localized_help_documents_load() {
+        for lang in SUPPORTED_LANGUAGES {
+            for topic in ["quick-start", "markdown-reference", "acknowledgements"] {
+                let body = help_document(lang.code, topic);
+                assert!(
+                    body.len() > 100,
+                    "{} help document {} is too short",
+                    lang.code,
+                    topic
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn qt_accelerators_are_removed() {
+        assert_eq!(clean_translation("文件(&F)".to_string()), "文件");
+        assert_eq!(clean_translation("Bestand".to_string()), "Bestand");
+        assert_eq!(clean_translation("A (B)".to_string()), "A (B)");
+    }
+
+    #[test]
+    fn overrides_and_placeholders_are_localized() {
+        for lang in SUPPORTED_LANGUAGES {
+            let saved = tr(lang.code, "Saved %1 · %2 characters");
+            assert!(
+                !saved.is_empty(),
+                "{} is missing the saved message",
+                lang.code
+            );
+            let rendered = trf(lang.code, "Saved %1 · %2 characters", &[&3, &42]);
+            assert!(!rendered.contains("%1") && !rendered.contains("%2"));
+            assert!(rendered.contains('3') && rendered.contains("42"));
+            assert!(!tr(lang.code, "No automatic action").is_empty());
+            assert!(!tr(lang.code, "About Muffrs").is_empty());
+        }
     }
 }

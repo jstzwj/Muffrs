@@ -16,11 +16,12 @@ use muffrs_core::projection::{block_index_at_offset, clamp_to_char_boundary};
 use muffrs_core::theme::ThemeDefinition;
 use regex::RegexBuilder;
 
+use crate::i18n::tr;
 use crate::render::{BlockRenderContext, RenderAction, render_block, to_color32};
 use crate::tab::{DocumentTab, EditorViewMode, MatchRange};
 
 /// Renders the optional Find & Replace bar docked at the top of the editor surface.
-pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
+pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
     if !tab.find_bar.visible {
         return;
     }
@@ -36,10 +37,10 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Find:");
+                ui.label(format!("{}:", tr(lang, "Find")));
                 let resp = ui.add(
                     TextEdit::singleline(&mut tab.find_bar.query)
-                        .hint_text("Search text...")
+                        .hint_text(tr(lang, "Search text..."))
                         .desired_width(220.0),
                 );
                 query_has_focus = resp.has_focus();
@@ -52,14 +53,14 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
                 }
                 if ui
                     .checkbox(&mut tab.find_bar.case_sensitive, "Aa")
-                    .on_hover_text("Case sensitive")
+                    .on_hover_text(tr(lang, "Case sensitive"))
                     .changed()
                 {
                     recompute_matches(tab);
                 }
                 if ui
                     .checkbox(&mut tab.find_bar.use_regex, ".*")
-                    .on_hover_text("Regular expression")
+                    .on_hover_text(tr(lang, "Regular expression"))
                     .changed()
                 {
                     recompute_matches(tab);
@@ -75,17 +76,25 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
                     ui.weak(format!("{position} / {}", tab.find_bar.total_matches));
                     if ui
                         .small_button("↑")
-                        .on_hover_text("Previous match")
+                        .on_hover_text(tr(lang, "Find Previous"))
                         .clicked()
                     {
                         previous = true;
                     }
-                    if ui.small_button("↓").on_hover_text("Next match").clicked() {
+                    if ui
+                        .small_button("↓")
+                        .on_hover_text(tr(lang, "Find Next"))
+                        .clicked()
+                    {
                         next = true;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").on_hover_text("Close").clicked() {
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text(tr(lang, "Close"))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
@@ -93,16 +102,16 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab) {
 
             if tab.find_bar.show_replace && !tab.session.is_locked() {
                 ui.horizontal(|ui| {
-                    ui.label("Replace:");
+                    ui.label(format!("{}:", tr(lang, "Replace")));
                     let resp = ui.add(
                         TextEdit::singleline(&mut tab.find_bar.replacement)
-                            .hint_text("Replacement...")
+                            .hint_text(tr(lang, "Replace with…"))
                             .desired_width(220.0),
                     );
-                    if ui.button("Replace").clicked() {
+                    if ui.button(tr(lang, "Replace")).clicked() {
                         replace_one = true;
                     }
-                    if ui.button("Replace All").clicked() {
+                    if ui.button(tr(lang, "Replace All")).clicked() {
                         replace_all = true;
                     }
                     let _ = resp;
@@ -161,7 +170,13 @@ pub fn show_editor_surface(
             .inner_margin(Margin::symmetric(12, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("🔒 Editing is locked (read-only)").strong());
+                    ui.label(
+                        RichText::new(tr(
+                            &prefs.ui_language,
+                            "Editing is locked. Unlock editing to change this document.",
+                        ))
+                        .strong(),
+                    );
                 });
             });
     }
@@ -419,6 +434,7 @@ fn show_wysiwyg_canvas(
         .session
         .file_path()
         .and_then(|path| path.parent().map(Path::to_path_buf));
+    let lang = prefs.ui_language.as_str();
     let mut actions: Vec<RenderAction> = Vec::new();
     let mut pending_block_edit: Option<(usize, usize, String)> = None;
     let mut exit_block_edit = false;
@@ -442,12 +458,12 @@ fn show_wysiwyg_canvas(
                         let blocks = tab.session.document().blocks.clone();
                         if blocks.is_empty() {
                             if locked {
-                                ui.weak("Empty document.");
+                                ui.weak(tr(lang, "Empty document."));
                             } else {
                                 let mut draft = tab.session.source().to_string();
                                 let resp = ui.add(
                                     TextEdit::multiline(&mut draft)
-                                        .hint_text("Start writing Markdown...")
+                                        .hint_text(tr(lang, "Start writing Markdown..."))
                                         .frame(Frame::NONE)
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(12),
@@ -502,7 +518,10 @@ fn show_wysiwyg_canvas(
                                                     exit_block_edit = true;
                                                 }
                                             });
-                                        ui.weak("Editing block Markdown — press Esc to finish");
+                                        ui.weak(tr(
+                                            lang,
+                                            "Editing block Markdown — press Esc to finish",
+                                        ));
                                     } else {
                                         render_block(
                                             ui,
@@ -514,6 +533,7 @@ fn show_wysiwyg_canvas(
                                                 dimmed,
                                                 locked,
                                                 document_dir: document_dir.as_deref(),
+                                                language: lang,
                                             },
                                             &mut actions,
                                         );
@@ -527,17 +547,18 @@ fn show_wysiwyg_canvas(
                             ui.add_space(16.0);
                             if !locked
                                 && ui
-                                    .small_button("+ Add Paragraph")
-                                    .on_hover_text(
+                                    .small_button(format!("+ {}", tr(lang, "Add Paragraph")))
+                                    .on_hover_text(tr(
+                                        lang,
                                         "Append a new block or double-click any block to edit",
-                                    )
+                                    ))
                                     .clicked()
                             {
                                 let mut next = tab.session.source().to_string();
                                 if !next.ends_with("\n\n") {
                                     next.push_str("\n\n");
                                 }
-                                next.push_str("New paragraph");
+                                next.push_str(&tr(lang, "New paragraph"));
                                 tab.session.set_source(next);
                                 tab.editing_block_index =
                                     tab.session.document().blocks.len().checked_sub(1);

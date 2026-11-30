@@ -14,6 +14,8 @@ use muffrs_core::math::inspect_tex;
 use muffrs_core::mermaid::inspect_mermaid;
 use muffrs_core::theme::{RgbaColor, ThemeDefinition};
 
+use crate::i18n::{tr, trf};
+
 pub fn to_color32(c: RgbaColor) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
@@ -69,6 +71,7 @@ pub struct BlockRenderContext<'a> {
     pub dimmed: bool,
     pub locked: bool,
     pub document_dir: Option<&'a Path>,
+    pub language: &'a str,
 }
 
 /// Renders a single top-level block in the WYSIWYG canvas.
@@ -84,6 +87,7 @@ pub fn render_block(
     let dimmed = ctx.dimmed;
     let locked = ctx.locked;
     let document_dir = ctx.document_dir;
+    let language = ctx.language;
     let alpha_scale = if dimmed { 0.35 } else { 1.0 };
     let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
     let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
@@ -113,6 +117,7 @@ pub fn render_block(
                     link_color,
                     true,
                     false,
+                    language,
                 );
                 ui.label(job);
             });
@@ -141,6 +146,7 @@ pub fn render_block(
                 link_color,
                 actions,
                 document_dir,
+                language,
             );
             ui.add_space(4.0);
         }
@@ -153,6 +159,7 @@ pub fn render_block(
                 alpha_scale,
                 actions,
                 document_dir,
+                language,
             );
             ui.add_space(4.0);
         }
@@ -166,23 +173,24 @@ pub fn render_block(
                 0,
                 actions,
                 document_dir,
+                language,
             );
             ui.add_space(4.0);
         }
         BlockType::CodeFence => {
             if node.is_mermaid_code_fence() {
-                render_mermaid_card(ui, node, theme, base_font_size, alpha_scale);
+                render_mermaid_card(ui, node, theme, base_font_size, alpha_scale, language);
             } else {
                 render_code_fence(ui, node, theme, base_font_size, alpha_scale);
             }
             ui.add_space(4.0);
         }
         BlockType::MathBlock => {
-            render_math_block(ui, node, theme, base_font_size, alpha_scale);
+            render_math_block(ui, node, theme, base_font_size, alpha_scale, language);
             ui.add_space(4.0);
         }
         BlockType::FrontMatter => {
-            render_front_matter(ui, node, theme, base_font_size, alpha_scale);
+            render_front_matter(ui, node, theme, base_font_size, alpha_scale, language);
             ui.add_space(4.0);
         }
         BlockType::HtmlBlock => {
@@ -236,6 +244,7 @@ pub fn render_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_blockquote(
     ui: &mut Ui,
     node: &MarkdownNode,
@@ -244,6 +253,7 @@ fn render_blockquote(
     alpha_scale: f32,
     actions: &mut Vec<RenderAction>,
     document_dir: Option<&Path>,
+    language: &str,
 ) {
     let (accent, fill, header) = match node.alert_kind {
         AlertKind::None => (
@@ -254,27 +264,27 @@ fn render_blockquote(
         AlertKind::Note => (
             Color32::from_rgb(9, 105, 218),
             Color32::from_rgba_unmultiplied(9, 105, 218, 22),
-            Some("NOTE"),
+            Some("Note"),
         ),
         AlertKind::Tip => (
             Color32::from_rgb(26, 127, 55),
             Color32::from_rgba_unmultiplied(26, 127, 55, 22),
-            Some("TIP"),
+            Some("Tip"),
         ),
         AlertKind::Important => (
             Color32::from_rgb(130, 80, 223),
             Color32::from_rgba_unmultiplied(130, 80, 223, 22),
-            Some("IMPORTANT"),
+            Some("Important"),
         ),
         AlertKind::Warning => (
             Color32::from_rgb(154, 103, 0),
             Color32::from_rgba_unmultiplied(154, 103, 0, 24),
-            Some("WARNING"),
+            Some("Warning"),
         ),
         AlertKind::Caution => (
             Color32::from_rgb(207, 34, 46),
             Color32::from_rgba_unmultiplied(207, 34, 46, 22),
-            Some("CAUTION"),
+            Some("Caution"),
         ),
     };
 
@@ -302,7 +312,7 @@ fn render_blockquote(
     let inner = frame.show(ui, |ui| {
         if let Some(title) = header {
             ui.label(
-                RichText::new(title)
+                RichText::new(tr(language, title))
                     .strong()
                     .size(base_font_size * 0.9)
                     .color(accent),
@@ -320,6 +330,7 @@ fn render_blockquote(
                     link_color,
                     actions,
                     document_dir,
+                    language,
                 );
             } else {
                 ui.label(
@@ -352,6 +363,7 @@ fn render_list(
     depth: usize,
     actions: &mut Vec<RenderAction>,
     document_dir: Option<&Path>,
+    language: &str,
 ) {
     let text_color = fade_color(to_color32(theme.colors.text), alpha_scale);
     let muted_color = fade_color(to_color32(theme.colors.muted), alpha_scale);
@@ -391,6 +403,7 @@ fn render_list(
                         link_color,
                         actions,
                         document_dir,
+                        language,
                     );
                 }
                 for child in &item.children {
@@ -405,6 +418,7 @@ fn render_list(
                                 depth + 1,
                                 actions,
                                 document_dir,
+                                language,
                             );
                         }
                         _ => {
@@ -417,6 +431,7 @@ fn render_list(
                                 link_color,
                                 actions,
                                 document_dir,
+                                language,
                             );
                         }
                     }
@@ -470,6 +485,7 @@ fn render_mermaid_card(
     theme: &ThemeDefinition,
     base_font_size: f32,
     alpha_scale: f32,
+    language: &str,
 ) {
     let summary = inspect_mermaid(&node.literal);
     let accent = fade_color(to_color32(theme.colors.accent), alpha_scale);
@@ -483,22 +499,14 @@ fn render_mermaid_card(
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             let header = match &summary.diagram_type {
-                Some(kind) => format!("Mermaid · {kind}"),
-                None => "Mermaid Diagram".to_string(),
+                Some(kind) => format!("{} · {kind}", tr(language, "Mermaid Diagram")),
+                None => tr(language, "Mermaid Diagram"),
             };
             ui.label(
                 RichText::new(header)
                     .strong()
                     .size(base_font_size * 0.85)
                     .color(accent),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "({} lines — native renderer queued)",
-                    summary.line_count
-                ))
-                .size(base_font_size * 0.78)
-                .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
             );
         });
         if let Some(diag) = &summary.diagnostic {
@@ -527,6 +535,7 @@ fn render_math_block(
     theme: &ThemeDefinition,
     base_font_size: f32,
     alpha_scale: f32,
+    language: &str,
 ) {
     let result = inspect_tex(&node.literal, true);
     let frame = Frame::NONE
@@ -549,7 +558,7 @@ fn render_math_block(
             );
             if let Some(diag) = &result.diagnostic {
                 ui.label(
-                    RichText::new(format!("TeX diagnostic: {}", diag.message))
+                    RichText::new(trf(language, "TeX diagnostic: %1", &[&diag.message]))
                         .size(base_font_size * 0.8)
                         .color(Color32::from_rgb(207, 34, 46)),
                 );
@@ -564,6 +573,7 @@ fn render_front_matter(
     theme: &ThemeDefinition,
     base_font_size: f32,
     alpha_scale: f32,
+    language: &str,
 ) {
     let frame = Frame::NONE
         .fill(to_color32(theme.colors.code_block_background))
@@ -577,10 +587,14 @@ fn render_front_matter(
     frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
-            RichText::new(format!("Front Matter ({:?})", node.front_matter_format))
-                .size(base_font_size * 0.78)
-                .strong()
-                .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
+            RichText::new(format!(
+                "{} ({:?})",
+                tr(language, "Front Matter"),
+                node.front_matter_format
+            ))
+            .size(base_font_size * 0.78)
+            .strong()
+            .color(fade_color(to_color32(theme.colors.muted), alpha_scale)),
         );
         ui.label(
             RichText::new(node.literal.trim_end())
@@ -688,13 +702,14 @@ fn render_inlines_with_links(
     link_color: Color32,
     actions: &mut Vec<RenderAction>,
     document_dir: Option<&Path>,
+    language: &str,
 ) {
     let has_special = inlines
         .iter()
         .any(|inline| contains_link(inline) || contains_image(inline));
     if !has_special {
         let job = build_inline_job(
-            inlines, theme, font_size, text_color, link_color, false, false,
+            inlines, theme, font_size, text_color, link_color, false, false, language,
         );
         ui.label(job);
         return;
@@ -712,6 +727,7 @@ fn render_inlines_with_links(
                 link_color,
                 actions,
                 document_dir,
+                language,
             );
         }
     });
@@ -727,10 +743,19 @@ fn render_inline_node(
     link_color: Color32,
     actions: &mut Vec<RenderAction>,
     document_dir: Option<&Path>,
+    language: &str,
 ) {
     match inline.kind {
         InlineType::Image => {
-            render_inline_image(ui, inline, theme, font_size, actions, document_dir);
+            render_inline_image(
+                ui,
+                inline,
+                theme,
+                font_size,
+                actions,
+                document_dir,
+                language,
+            );
         }
         InlineType::Link => {
             let label = inline.plain_text();
@@ -764,6 +789,7 @@ fn render_inline_node(
                         link_color,
                         actions,
                         document_dir,
+                        language,
                     );
                 }
             } else {
@@ -775,6 +801,7 @@ fn render_inline_node(
                     link_color,
                     false,
                     false,
+                    language,
                 );
                 ui.label(job);
             }
@@ -789,6 +816,7 @@ fn render_inline_image(
     font_size: f32,
     actions: &mut Vec<RenderAction>,
     document_dir: Option<&Path>,
+    language: &str,
 ) {
     let alt = inline.plain_text();
     let url = inline.url.clone().unwrap_or_default();
@@ -804,9 +832,9 @@ fn render_inline_image(
         let resp = ui.add(
             egui::Label::new(
                 RichText::new(if alt.is_empty() {
-                    format!("[Image: {url}]")
+                    format!("[{}: {url}]", tr(language, "Image"))
                 } else {
-                    format!("[Image: {alt}]")
+                    format!("[{}: {alt}]", tr(language, "Image"))
                 })
                 .italics()
                 .color(link),
@@ -821,7 +849,7 @@ fn render_inline_image(
 
     let Some(path) = resolve_image_path(&url, document_dir) else {
         ui.label(
-            RichText::new(format!("[Image: {url}]"))
+            RichText::new(format!("[{}: {url}]", tr(language, "Image")))
                 .italics()
                 .color(muted),
         );
@@ -829,10 +857,14 @@ fn render_inline_image(
     };
     if !path.is_file() {
         ui.label(
-            RichText::new(format!("[Missing image: {}]", path.display()))
-                .italics()
-                .size(font_size * 0.92)
-                .color(muted),
+            RichText::new(format!(
+                "[{}: {}]",
+                tr(language, "Missing image"),
+                path.display()
+            ))
+            .italics()
+            .size(font_size * 0.92)
+            .color(muted),
         )
         .on_hover_text(path.display().to_string());
         return;
@@ -922,6 +954,7 @@ fn contains_link(node: &InlineNode) -> bool {
     node.kind == InlineType::Link || node.children.iter().any(contains_link)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_inline_job(
     inlines: &[InlineNode],
     theme: &ThemeDefinition,
@@ -930,11 +963,13 @@ fn build_inline_job(
     link_color: Color32,
     bold: bool,
     italic: bool,
+    language: &str,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     for inline in inlines {
         append_inline(
             &mut job, inline, theme, font_size, text_color, link_color, bold, italic, false, false,
+            language,
         );
     }
     job
@@ -952,6 +987,7 @@ fn append_inline(
     italic: bool,
     strike: bool,
     highlight: bool,
+    language: &str,
 ) {
     let mut fmt = TextFormat {
         font_id: FontId::new(font_size, FontFamily::Proportional),
@@ -1004,27 +1040,33 @@ fn append_inline(
             let mut img_fmt = fmt;
             img_fmt.color = link_color;
             img_fmt.italics = true;
-            job.append(&format!("[Image: {} ({})]", alt, url), 0.0, img_fmt);
+            job.append(
+                &format!("[{}: {} ({})]", tr(language, "Image"), alt, url),
+                0.0,
+                img_fmt,
+            );
         }
         InlineType::Strong => {
             for c in &node.children {
                 append_inline(
                     job, c, theme, font_size, text_color, link_color, true, italic, strike,
-                    highlight,
+                    highlight, language,
                 );
             }
         }
         InlineType::Emphasis => {
             for c in &node.children {
                 append_inline(
-                    job, c, theme, font_size, text_color, link_color, bold, true, strike, highlight,
+                    job, c, theme, font_size, text_color, link_color, bold, true, strike,
+                    highlight, language,
                 );
             }
         }
         InlineType::Strikethrough => {
             for c in &node.children {
                 append_inline(
-                    job, c, theme, font_size, text_color, link_color, bold, italic, true, highlight,
+                    job, c, theme, font_size, text_color, link_color, bold, italic, true,
+                    highlight, language,
                 );
             }
         }
@@ -1032,6 +1074,7 @@ fn append_inline(
             for c in &node.children {
                 append_inline(
                     job, c, theme, font_size, text_color, link_color, bold, italic, strike, true,
+                    language,
                 );
             }
         }
@@ -1039,7 +1082,7 @@ fn append_inline(
             for c in &node.children {
                 append_inline(
                     job, c, theme, font_size, link_color, link_color, bold, italic, strike,
-                    highlight,
+                    highlight, language,
                 );
             }
         }
@@ -1050,7 +1093,7 @@ fn append_inline(
             for c in &node.children {
                 append_inline(
                     job, c, theme, font_size, text_color, link_color, bold, italic, strike,
-                    highlight,
+                    highlight, language,
                 );
             }
         }

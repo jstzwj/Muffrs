@@ -15,16 +15,6 @@ pub enum EditorViewMode {
     Split,
 }
 
-impl EditorViewMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Wysiwyg => "WYSIWYG",
-            Self::Source => "Source",
-            Self::Split => "Split",
-        }
-    }
-}
-
 /// One search hit inside the active document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchRange {
