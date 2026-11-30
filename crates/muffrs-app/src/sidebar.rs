@@ -118,9 +118,9 @@ pub fn show_sidebar(
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
                                 let label = if item.title.is_empty() {
-                                    "(Untitled heading)"
+                                    tr(lang, "Untitled")
                                 } else {
-                                    &item.title
+                                    item.title.clone()
                                 };
                                 if ui
                                     .selectable_label(

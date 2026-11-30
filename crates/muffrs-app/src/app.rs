@@ -839,7 +839,7 @@ impl MuffrsApp {
                 self.apply_source_transform(|src, cur| toggle_line_prefix(src, cur, "- [ ] "));
             }
             "table.insert_table" => {
-                let snippet = table_snippet(2, 3);
+                let snippet = table_snippet(2, 3, &tr(&self.prefs.ui_language, "Column"));
                 self.apply_source_transform(|src, cur| insert_block(src, cur, &snippet));
             }
             "paragraph.math_block" => {
@@ -849,13 +849,12 @@ impl MuffrsApp {
                 self.apply_source_transform(|src, cur| insert_block(src, cur, "```rust\n\n```"));
             }
             "paragraph.mermaid_block" => {
-                self.apply_source_transform(|src, cur| {
-                    insert_block(
-                        src,
-                        cur,
-                        "```mermaid\nflowchart TD\n    A[Start] --> B[End]\n```",
-                    )
-                });
+                let snippet = format!(
+                    "```mermaid\nflowchart TD\n    A[{}] --> B[{}]\n```",
+                    tr(&self.prefs.ui_language, "Start"),
+                    tr(&self.prefs.ui_language, "End")
+                );
+                self.apply_source_transform(|src, cur| insert_block(src, cur, &snippet));
             }
             "paragraph.insert_alert_note" => self.insert_alert(AlertKind::Note),
             "paragraph.insert_alert_tip" => self.insert_alert(AlertKind::Tip),
@@ -869,46 +868,52 @@ impl MuffrsApp {
                 self.apply_source_transform(|src, cur| insert_block(src, cur, "---"));
             }
             "paragraph.footnote" => {
-                self.apply_source_transform(|src, cur| {
-                    insert_block(src, cur, "[^1]: Footnote text")
-                });
+                let snippet = format!("[^1]: {}", tr(&self.prefs.ui_language, "Footnote text"));
+                self.apply_source_transform(|src, cur| insert_block(src, cur, &snippet));
             }
             "format.bold" => {
+                let placeholder = tr(&self.prefs.ui_language, "Bold");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "**", "**", "bold")
+                    wrap_inline(src, cur, cur, "**", "**", &placeholder)
                 });
             }
             "format.italic" => {
+                let placeholder = tr(&self.prefs.ui_language, "Italic");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "*", "*", "italic")
+                    wrap_inline(src, cur, cur, "*", "*", &placeholder)
                 });
             }
             "format.code" => {
+                let placeholder = tr(&self.prefs.ui_language, "Code");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "`", "`", "code")
+                    wrap_inline(src, cur, cur, "`", "`", &placeholder)
                 });
             }
             "format.inline_math" => {
                 self.apply_source_transform(|src, cur| wrap_inline(src, cur, cur, "$", "$", "x^2"));
             }
             "format.strike" => {
+                let placeholder = tr(&self.prefs.ui_language, "Strikethrough");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "~~", "~~", "strikethrough")
+                    wrap_inline(src, cur, cur, "~~", "~~", &placeholder)
                 });
             }
             "format.highlight" => {
+                let placeholder = tr(&self.prefs.ui_language, "Highlight");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "==", "==", "highlight")
+                    wrap_inline(src, cur, cur, "==", "==", &placeholder)
                 });
             }
             "format.link" => {
+                let placeholder = tr(&self.prefs.ui_language, "Hyperlink");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "[", "](https://)", "link")
+                    wrap_inline(src, cur, cur, "[", "](https://)", &placeholder)
                 });
             }
             "image.insert" => {
+                let placeholder = tr(&self.prefs.ui_language, "Image");
                 self.apply_source_transform(|src, cur| {
-                    wrap_inline(src, cur, cur, "![", "](path/to/image.png)", "alt")
+                    wrap_inline(src, cur, cur, "![", "](path/to/image.png)", &placeholder)
                 });
             }
             "view.sidebar" => {

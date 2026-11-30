@@ -175,13 +175,13 @@ pub fn front_matter_snippet(format: FrontMatterFormat) -> &'static str {
     }
 }
 
-pub fn table_snippet(rows: usize, cols: usize) -> String {
+pub fn table_snippet(rows: usize, cols: usize, column_prefix: &str) -> String {
     let cols = cols.max(1);
     let rows = rows.max(1);
     let mut out = String::new();
     out.push('|');
     for c in 1..=cols {
-        out.push_str(&format!(" Column {c} |"));
+        out.push_str(&format!(" {column_prefix} {c} |"));
     }
     out.push('\n');
     out.push('|');
@@ -235,5 +235,12 @@ mod tests {
     fn move_line_swaps_adjacent_lines() {
         let (moved, _) = move_line("a\nb\nc", 2, true);
         assert_eq!(moved, "b\na\nc");
+    }
+
+    #[test]
+    fn table_snippet_uses_localized_column_prefix() {
+        let table = table_snippet(1, 2, "Spalte");
+        assert!(table.starts_with("| Spalte 1 | Spalte 2 |"));
+        assert!(table.contains("| --- | --- |"));
     }
 }
