@@ -1597,7 +1597,7 @@ impl MuffrsApp {
             let lang = self.prefs.ui_language.clone();
             let mut open = self.show_quick_open;
             let mut chosen: Option<PathBuf> = None;
-            Window::new(format!("{} (Ctrl+P)", tr(&lang, "Quick Open...")))
+            Window::new(format!("{} (Ctrl+P)", tr(&lang, "Quick Open")))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -1605,7 +1605,7 @@ impl MuffrsApp {
                 .show(ctx, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.quick_open_query)
-                            .hint_text(tr(&lang, "Type filename or path..."))
+                            .hint_text(tr(&lang, "Search file names or paths…"))
                             .desired_width(f32::INFINITY),
                     );
                     ui.separator();
@@ -1650,7 +1650,7 @@ impl MuffrsApp {
             let lang = self.prefs.ui_language.clone();
             let mut open = self.show_stats_popup;
             let stats = self.current_tab().session.stats();
-            Window::new(tr(&lang, "Document Statistics"))
+            Window::new(tr(&lang, "Word Count Window"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
