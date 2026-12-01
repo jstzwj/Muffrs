@@ -40,7 +40,7 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
                 ui.label(label_with_colon(lang, "Find"));
                 let resp = ui.add(
                     TextEdit::singleline(&mut tab.find_bar.query)
-                        .hint_text(tr(lang, "Search text..."))
+                        .hint_text(tr(lang, "Find"))
                         .desired_width(220.0),
                 );
                 query_has_focus = resp.has_focus();
@@ -52,15 +52,13 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
                     recompute_matches(tab);
                 }
                 if ui
-                    .checkbox(&mut tab.find_bar.case_sensitive, "Aa")
-                    .on_hover_text(tr(lang, "Case sensitive"))
+                    .checkbox(&mut tab.find_bar.case_sensitive, tr(lang, "Match Case"))
                     .changed()
                 {
                     recompute_matches(tab);
                 }
                 if ui
-                    .checkbox(&mut tab.find_bar.use_regex, ".*")
-                    .on_hover_text(tr(lang, "Regular expression"))
+                    .checkbox(&mut tab.find_bar.use_regex, tr(lang, "Regex"))
                     .changed()
                 {
                     recompute_matches(tab);
@@ -72,33 +70,21 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
                     )
                     .on_hover_text(err);
                 } else if !tab.find_bar.query.is_empty() {
-                    let position = if tab.find_bar.selected {
-                        tab.find_bar.current_match + 1
+                    let position = tab.find_bar.current_match + 1;
+                    if tab.find_bar.total_matches == 0 {
+                        ui.weak(tr(lang, "Not found"));
                     } else {
-                        0
-                    };
-                    ui.weak(format!("{position} / {}", tab.find_bar.total_matches));
-                    if ui
-                        .small_button("↑")
-                        .on_hover_text(tr(lang, "Find Previous"))
-                        .clicked()
-                    {
+                        ui.weak(format!("{position}/{}", tab.find_bar.total_matches));
+                    }
+                    if ui.small_button(tr(lang, "Previous")).clicked() {
                         previous = true;
                     }
-                    if ui
-                        .small_button("↓")
-                        .on_hover_text(tr(lang, "Find Next"))
-                        .clicked()
-                    {
+                    if ui.small_button(tr(lang, "Next")).clicked() {
                         next = true;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("✕")
-                        .on_hover_text(tr(lang, "Close"))
-                        .clicked()
-                    {
+                    if ui.small_button(tr(lang, "Close")).clicked() {
                         close = true;
                     }
                 });
@@ -109,7 +95,7 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
                     ui.label(label_with_colon(lang, "Replace"));
                     let resp = ui.add(
                         TextEdit::singleline(&mut tab.find_bar.replacement)
-                            .hint_text(tr(lang, "Replace with…"))
+                            .hint_text(tr(lang, "Replace"))
                             .desired_width(220.0),
                     );
                     if ui.button(tr(lang, "Replace")).clicked() {
