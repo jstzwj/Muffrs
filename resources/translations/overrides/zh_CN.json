@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "图片插入失败：%1",
   "Inserted image %1": "已插入图片 %1",
   "Inserted image from %1": "已从 %1 插入图片",
+  "Invalid regular expression": "无效的正则表达式",
   "Invalid regular expression: %1": "无效的正则表达式：%1",
   "JSON serialization error: %1": "JSON 序列化错误：%1",
   "Keep Local Edits": "保留本地编辑",

@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "Не удалось вставить изображение: %1",
   "Inserted image %1": "Изображение %1 вставлено",
   "Inserted image from %1": "Изображение вставлено из %1",
+  "Invalid regular expression": "Недопустимое регулярное выражение",
   "Invalid regular expression: %1": "Недопустимое регулярное выражение: %1",
   "JSON serialization error: %1": "Ошибка сериализации JSON: %1",
   "Keep Local Edits": "Оставить локальные правки",

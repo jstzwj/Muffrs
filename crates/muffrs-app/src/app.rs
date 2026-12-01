@@ -403,6 +403,11 @@ impl MuffrsApp {
 
     fn save_tab(&mut self, idx: usize, save_as: bool) {
         let current_path = self.tabs[idx].session.file_path().cloned();
+        let suggested_name = if current_path.is_none() {
+            "Untitled.md".to_string()
+        } else {
+            self.tabs[idx].session.display_name()
+        };
         let target_path = if save_as || current_path.is_none() {
             rfd::FileDialog::new()
                 .set_title(self.t("Save As..."))
@@ -410,7 +415,7 @@ impl MuffrsApp {
                     tr(&self.prefs.ui_language, "Markdown files"),
                     &["md", "markdown", "txt"],
                 )
-                .set_file_name(self.tabs[idx].session.display_name())
+                .set_file_name(suggested_name)
                 .save_file()
         } else {
             current_path
@@ -709,14 +714,15 @@ impl MuffrsApp {
                     .save_file()
                 {
                     let tab = self.current_tab();
+                    let export_title = if tab.session.file_path().is_none() {
+                        tr(&self.prefs.ui_language, "Untitled")
+                    } else {
+                        tab.session.display_name()
+                    };
                     let html = if plain {
                         render_html_fragment(tab.session.source())
                     } else {
-                        export_themed_html(
-                            &tab.session.display_name(),
-                            tab.session.source(),
-                            &self.active_theme,
-                        )
+                        export_themed_html(&export_title, tab.session.source(), &self.active_theme)
                     };
                     match std::fs::write(&dest, html) {
                         Ok(()) => {
@@ -1246,11 +1252,12 @@ impl MuffrsApp {
         let mut switch_to = None;
         let mut close_idx = None;
         let mut add_new = false;
+        let lang = self.prefs.ui_language.clone();
 
         ui.horizontal(|ui| {
             for (idx, tab) in self.tabs.iter().enumerate() {
                 let is_active = idx == self.active_tab;
-                let resp = ui.selectable_label(is_active, tab.title());
+                let resp = ui.selectable_label(is_active, tab.title_with_lang(&lang));
                 if resp.clicked() {
                     switch_to = Some(idx);
                 }
@@ -1304,9 +1311,14 @@ impl MuffrsApp {
             } else {
                 "□"
             };
+            let sidebar_hint = if self.prefs.show_sidebar {
+                tr(&lang, "Hide sidebar")
+            } else {
+                tr(&lang, "Show sidebar")
+            };
             if ui
                 .small_button(sidebar_icon)
-                .on_hover_text(format!("{} (Ctrl+Shift+L)", self.t("Toggle Sidebar")))
+                .on_hover_text(format!("{sidebar_hint} (Ctrl+Shift+L)"))
                 .clicked()
             {
                 toggle_sidebar = true;
@@ -1318,8 +1330,14 @@ impl MuffrsApp {
                 EditorViewMode::Source,
                 EditorViewMode::Split,
             ] {
+                let mode_hint = match mode {
+                    EditorViewMode::Wysiwyg => tr(&lang, "Switch to rendered mode"),
+                    EditorViewMode::Source => tr(&lang, "Switch to source mode"),
+                    EditorViewMode::Split => tr(&lang, "Source and preview side by side"),
+                };
                 if ui
                     .selectable_label(view_mode == mode, view_mode_label(&lang, mode))
+                    .on_hover_text(mode_hint)
                     .clicked()
                 {
                     next_mode = Some(mode);
@@ -1347,9 +1365,11 @@ impl MuffrsApp {
                 ui.separator();
                 ui.weak(format!("{}%", self.prefs.zoom_percent));
                 ui.separator();
-                ui.weak(line_ending);
+                ui.weak(line_ending)
+                    .on_hover_text(tr(&lang, "File encoding · line ending"));
                 ui.separator();
-                ui.weak(trf(&lang, "Ln %1, Col %2", &[&lc.line, &lc.column]));
+                ui.weak(trf(&lang, "Ln %1, Col %2", &[&lc.line, &lc.column]))
+                    .on_hover_text(tr(&lang, "Cursor position (line : column)"));
                 ui.separator();
                 ui.weak(format!("{parse_ms:.1} ms"));
             });
@@ -1475,7 +1495,7 @@ impl MuffrsApp {
                 self.pending_close = None;
             } else {
                 let lang = self.prefs.ui_language.clone();
-                let tab_title = self.tabs[idx].title();
+                let tab_title = self.tabs[idx].title_with_lang(&lang);
                 let mut open = true;
                 let mut save = false;
                 let mut discard = false;
@@ -1649,7 +1669,12 @@ impl MuffrsApp {
                         ui.strong(stats.lines.to_string());
                         ui.end_row();
                         ui.label(label_with_colon(&lang, "Reading time"));
-                        ui.strong(trf(&lang, "~%1 min", &[&stats.reading_minutes]));
+                        let reading = if stats.reading_minutes == 0 {
+                            tr(&lang, "< 1 min")
+                        } else {
+                            trf(&lang, "%1 min", &[&stats.reading_minutes])
+                        };
+                        ui.strong(reading);
                         ui.end_row();
                     });
                 });
@@ -1991,7 +2016,10 @@ impl eframe::App for MuffrsApp {
         }
 
         // Sync window title to active document.
-        let win_title = format!("{} — Muffrs", self.current_tab().title());
+        let win_title = format!(
+            "{} — Muffrs",
+            self.current_tab().title_with_lang(&self.prefs.ui_language)
+        );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(win_title));
 
         self.handle_global_shortcuts(&ctx);

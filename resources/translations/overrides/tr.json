@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "Görsel ekleme başarısız: %1",
   "Inserted image %1": "Görsel eklendi: %1",
   "Inserted image from %1": "%1 konumundan görsel eklendi",
+  "Invalid regular expression": "Geçersiz düzenli ifade",
   "Invalid regular expression: %1": "Geçersiz düzenli ifade: %1",
   "JSON serialization error: %1": "JSON serileştirme hatası: %1",
   "Keep Local Edits": "Yerel düzenlemeleri koru",

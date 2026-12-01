@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "Chèn ảnh thất bại: %1",
   "Inserted image %1": "Đã chèn ảnh %1",
   "Inserted image from %1": "Đã chèn ảnh từ %1",
+  "Invalid regular expression": "Biểu thức chính quy không hợp lệ",
   "Invalid regular expression: %1": "Biểu thức chính quy không hợp lệ: %1",
   "JSON serialization error: %1": "Lỗi tuần tự hóa JSON: %1",
   "Keep Local Edits": "Giữ chỉnh sửa cục bộ",

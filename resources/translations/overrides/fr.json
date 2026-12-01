@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "Échec de l’insertion de l’image : %1",
   "Inserted image %1": "Image insérée : %1",
   "Inserted image from %1": "Image insérée depuis %1",
+  "Invalid regular expression": "Expression régulière non valide",
   "Invalid regular expression: %1": "Expression régulière non valide : %1",
   "JSON serialization error: %1": "Erreur de sérialisation JSON : %1",
   "Keep Local Edits": "Conserver les modifications locales",

@@ -16,7 +16,7 @@ use muffrs_core::projection::{block_index_at_offset, clamp_to_char_boundary};
 use muffrs_core::theme::ThemeDefinition;
 use regex::RegexBuilder;
 
-use crate::i18n::{label_with_colon, tr, trf};
+use crate::i18n::{label_with_colon, tr};
 use crate::render::{BlockRenderContext, RenderAction, render_block, to_color32};
 use crate::tab::{DocumentTab, EditorViewMode, MatchRange};
 
@@ -67,9 +67,10 @@ pub fn show_find_bar(ui: &mut Ui, tab: &mut DocumentTab, lang: &str) {
                 }
                 if let Some(err) = &tab.find_bar.regex_error {
                     ui.label(
-                        RichText::new(trf(lang, "Invalid regular expression: %1", &[err]))
+                        RichText::new(tr(lang, "Invalid regular expression"))
                             .color(Color32::from_rgb(207, 34, 46)),
-                    );
+                    )
+                    .on_hover_text(err);
                 } else if !tab.find_bar.query.is_empty() {
                     let position = if tab.find_bar.selected {
                         tab.find_bar.current_match + 1

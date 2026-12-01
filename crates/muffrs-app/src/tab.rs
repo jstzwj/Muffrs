@@ -127,10 +127,15 @@ impl DocumentTab {
         }
     }
 
-    pub fn title(&self) -> String {
-        let name = self.session.display_name();
+    /// Localized tab/window title; untitled documents use the translated `Untitled` label.
+    pub fn title_with_lang(&self, lang: &str) -> String {
+        let name = if self.session.file_path().is_none() {
+            crate::i18n::tr(lang, "Untitled")
+        } else {
+            self.session.display_name()
+        };
         if self.session.is_modified() {
-            format!("{name} •")
+            format!("{name} *")
         } else {
             name
         }

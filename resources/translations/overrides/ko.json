@@ -34,6 +34,7 @@
   "Image insertion failed: %1": "이미지 삽입 실패: %1",
   "Inserted image %1": "이미지 %1 삽입됨",
   "Inserted image from %1": "%1에서 이미지 삽입됨",
+  "Invalid regular expression": "잘못된 정규식",
   "Invalid regular expression: %1": "잘못된 정규식: %1",
   "JSON serialization error: %1": "JSON 직렬화 오류: %1",
   "Keep Local Edits": "로컬 편집 내용 유지",
