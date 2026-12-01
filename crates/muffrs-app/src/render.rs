@@ -8,7 +8,9 @@ use egui::{
 };
 use egui_extras::syntax_highlighting::{CodeTheme, highlight as highlight_code};
 use muffrs_core::blocks::extract_table_rows;
-use muffrs_core::document::{AlertKind, BlockType, InlineNode, InlineType, ListKind, MarkdownNode};
+use muffrs_core::document::{
+    AlertKind, BlockType, FrontMatterFormat, InlineNode, InlineType, ListKind, MarkdownNode,
+};
 use muffrs_core::html::leading_tag_name;
 use muffrs_core::math::{MathDiagnosticKind, inspect_tex};
 use muffrs_core::mermaid::{MermaidDiagnosticKind, inspect_mermaid};
@@ -605,9 +607,14 @@ fn render_front_matter(
         ui.set_min_width(ui.available_width());
         ui.label(
             RichText::new(format!(
-                "{} ({:?})",
+                "{} ({})",
                 tr(language, "Front Matter"),
-                node.front_matter_format
+                match node.front_matter_format {
+                    FrontMatterFormat::Yaml => "YAML",
+                    FrontMatterFormat::Toml => "TOML",
+                    FrontMatterFormat::Json => "JSON",
+                    FrontMatterFormat::None => "",
+                }
             ))
             .size(base_font_size * 0.78)
             .strong()

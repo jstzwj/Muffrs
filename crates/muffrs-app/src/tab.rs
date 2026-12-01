@@ -153,3 +153,23 @@ fn draft_id_for(tab_id: u64, path: Option<&Path>) -> String {
         None => format!("untitled-{tab_id}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untitled_tab_titles_are_localized_and_marked_dirty() {
+        let mut tab = DocumentTab::new(1, String::new(), None);
+        assert_eq!(tab.title_with_lang("en"), "Untitled");
+        assert_eq!(tab.title_with_lang("zh_CN"), "无标题");
+        tab.session.set_source("# Draft".to_string());
+        assert_eq!(tab.title_with_lang("zh_CN"), "无标题 *");
+    }
+
+    #[test]
+    fn pathed_tab_titles_use_the_file_name() {
+        let tab = DocumentTab::new(2, String::new(), Some(PathBuf::from("C:/notes/My Note.md")));
+        assert_eq!(tab.title_with_lang("zh_CN"), "My Note.md");
+    }
+}
